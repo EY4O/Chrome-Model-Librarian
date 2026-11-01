@@ -42,6 +42,30 @@ test("the format comes from the file name, not CivitAI's tag", () => {
   assert.equal(quantOf({ name: "x.safetensors" }).kind, null);
 });
 
+// Kijai's MiniMax-H3 diffusion models on HuggingFace (no format tags there: the name is all there is)
+const H3 = {
+  downloadable: true,
+  versions: [{ id: 1, name: "main", files: [
+    f(1, "minimax_h3_ref2va_bf16.safetensors", 66.3), f(2, "minimax_h3_ref2va_int8_convrot.safetensors", 34),
+    f(3, "minimax_h3_ref2va_pruned_bf16.safetensors", 40.2), f(4, "minimax_h3_ref2va_pruned_fp8_scaled.safetensors", 21),
+    f(5, "minimax_h3_ref2va_pruned_int8_convrot.safetensors", 21), f(6, "minimax_h3_ref2va_pruned_w6a8.safetensors", 16)] }],
+};
+const W6A8_COMFY = { ...RTX4070, formats: [...RTX4070.formats, "asym_w4a8_int8", "w6a8_int8"] };
+
+test("W6A8: 6-bit weights on INT8 cores, only where this ComfyUI loads them", () => {
+  assert.deepEqual(quantOf(H3.versions[0].files[5]), { kind: "w6a8", bits: 6, label: "W6A8" });
+  assert.equal(quantOf({ name: "model_w6a8_int8.safetensors" }).kind, "w6a8", "w6a8_int8 is W6A8, not INT8");
+  assert.equal(quantOf(H3.versions[0].files[4]).kind, "int8");
+  const old = assess(H3.versions[0].files[5], "", RTX4070);
+  assert.equal(old.verdict, "no", "a ComfyUI without w6a8_int8 can't load it");
+  assert.match(old.notes.join(" "), /update ComfyUI/);
+  const now = assess(H3.versions[0].files[5], "", W6A8_COMFY);
+  assert.equal(now.verdict, "slow", "16 GB is far over 12 GB");
+  assert.match(now.notes.join(" "), /W6A8 runs natively/);
+  assert.equal(recommend(H3, W6A8_COMFY).fileId, 6, "far over budget, the smallest file wins: less of it streams from RAM");
+  assert.equal(recommend(H3, RTX4070).fileId, 4, "without W6A8 support, FP8 (21 GB)");
+});
+
 test("RTX 4070 12 GB: what fits, what runs slow, and why", () => {
   const int4 = assess(MUSE.versions[0].files[0], "", RTX4070);
   assert.equal(int4.verdict, "good");
