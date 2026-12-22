@@ -27,7 +27,7 @@ SLIDES = [
     ("popup.png", "Waits until ComfyUI is ready",
      "Clicks queue in the extension and start when ComfyUI is reachable, with progress, Cancel and Retry."),
     ("hf-panel.png", "HuggingFace and CivArchive too",
-     "One click on a HuggingFace file page puts it in the folder its path suggests."),
+     "Get a HuggingFace file from its own page or its repository's list, into the folder its path suggests."),
 ]
 
 
