@@ -33,7 +33,7 @@ Besides the Recipes routes (`/recipe/analyze`, `/recipes`) and `/download`, the 
 | `POST /ext/companions` | `{base_model, file_name}` → `{family, source, companions: [{folder, name, url, have, alt}]}` from ComfyUI's workflow templates (1.13.0+) |
 | `POST /ext/companion-download` | `{base_model, file_name, name}` → one of those, downloaded (only listed files) |
 | `GET /ext/model?id=` | A CivitAI model's versions and files (1.14.0+) |
-| `POST /ext/civarchive` | `{sha256}` → yours, or CivArchive's live copies planned into a folder (1.15.0+) |
+| `POST /ext/civarchive` | `{sha256}` → yours, or CivArchive's live copies planned into a folder (1.15.0+). With CivArchive turned off in Model Librarian's Settings it answers 409 (1.30.2+), which the panel shows as an answer, not an error, and doesn't ask again until it's opened again |
 | `POST /ext/download-url` | `{url, folder, dry_run?}` → a HuggingFace file into the folder picked (1.15.0+) |
 | `GET /ext/jobs?ids=` | Progress of those downloads |
 
@@ -51,7 +51,7 @@ Node 20+. The tests cover the queue, CivitAI parsing and the ComfyUI client with
 
 `python tests/e2e_gallery.py` runs saving pictures in headless Edge on staged copies of Pixiv (whose originals refuse a request without its referrer), X, Danbooru, Gelbooru, DeviantArt and Pawchive, and of Danbooru's and e621's safe-mode mirrors: the **Save** button, the note beside each picture, a post that can't be read (**Saved as shown**), **Save from this page** (also with the popup closed while it saves: the notification, and the popup opened again), and the right-click menu. Downloads go to a throwaway folder (the profile's download folder: Edge's DevTools download override would rename the files).
 
-`python tests/e2e_features.py` runs the extension in headless Edge on the staged pages below (sample CivitAI pages and a recording sample Model Librarian; never real sites): the **↑ Get update** badge (and the lookup through Model Librarian when CivitAI's public API won't show a model), the card badges (a page sitting still isn't searched again; a card added or reused gets its badge), a collection's background job, the open panel staying where it was scrolled when a download's progress draws it again, the panel's **Get the missing ones** box being kept, the popup's Cancel and Retry in Model Librarian, and the right-click menu. It needs what `make_media.py` needs.
+`python tests/e2e_features.py` runs the extension in headless Edge on the staged pages below (sample CivitAI pages and a recording sample Model Librarian; never real sites): the **↑ Get update** badge (and the lookup through Model Librarian when CivitAI's public API won't show a model), the card badges (a page sitting still isn't searched again; a card added or reused gets its badge), a collection's background job, the open panel staying where it was scrolled when a download's progress draws it again, the panel's **Get the missing ones** box being kept, a CivArchive page with CivArchive turned off in Model Librarian, the popup's Cancel and Retry in Model Librarian, and the right-click menu. It needs what `make_media.py` needs.
 
 The three suites share `tests/e2e_util.py`: it finds the extension's own service worker by its name (a browser's built-in extensions can have a `background.js` too, as Edge 159 does), closes the popup's page, and reaches the extension's own world in a page. They keep their throwaway profile, downloads and certificate in the temp folder: point `TMP`/`TEMP` somewhere (`tests/out/` is ignored by git) to keep them out of the system's.
 

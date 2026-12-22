@@ -150,13 +150,17 @@
     return [...found].slice(0, 12);
   }
 
+  // Model Librarian saying no on purpose (409: asking CivArchive is turned off in its Settings, 1.30.2+): an answer, not
+  // a failure. Said plainly, and not asked again until the panel is opened again (the setting may have changed by then).
+  const declined = (r) => !!r && !!r.error && r.status === 409;
+  const forgetDeclined = () => { for (const [sha, r] of Object.entries(s.files)) if (declined(r)) delete s.files[sha]; };
   function lookupFiles() {
     for (const [sha] of shasOnPage()) {
       if (s.files[sha]) continue;
       s.files[sha] = { loading: true };
       send({ type: "civarchive", sha256: sha }).then((r) => {
         s.files[sha] = r || { error: "No answer" };
-        if (!r || r.error) { // asked again later, waiting longer each time (not every 15 s for ever)
+        if ((!r || r.error) && !declined(r)) { // asked again later, waiting longer each time (not every 15 s for ever)
           const tries = (s.retries[sha] = (s.retries[sha] || 0) + 1);
           if (tries <= 5) setTimeout(() => { if (s.files[sha] === r || !r) delete s.files[sha]; }, 15000 * 2 ** (tries - 1));
         }
@@ -180,7 +184,7 @@
       const r = s.files[sha] || { loading: true };
       const rows = [];
       if (r.loading) rows.push(h("div", { class: "dim" }, "Asking Model Librarian…"));
-      else if (r.error) rows.push(h("div", { class: "err" }, r.error));
+      else if (r.error) rows.push(h("div", { class: declined(r) ? "dim" : "err" }, r.error));
       else if (r.status === "have") rows.push(h("div", { class: "ok" }, `✓ In your library: ${r.folder}/${r.rel}`));
       else if (r.status === "unknown" || r.status === "none") rows.push(h("div", { class: "dim" }, "No live copy to download."));
       for (const d of r.downloads || []) {
@@ -209,7 +213,7 @@
     if (!host.isConnected) document.documentElement.append(host);
     const dot = h("span", { class: "dot " + (s.conn.ok ? "ok" : "wait"), title: s.conn.ok ? `ComfyUI at ${s.conn.base}` : (s.conn.error || "ComfyUI isn't running") });
     if (!s.open) {
-      wrap.append(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "hf") planHf(); else lookupFiles(); render(); } },
+      wrap.append(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "hf") planHf(); else { forgetDeclined(); lookupFiles(); } render(); } },
         h("img", { class: "ic", src: ICON, alt: "" }), "Download with Model Librarian", dot));
       return;
     }

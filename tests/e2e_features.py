@@ -7,6 +7,7 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
   - "Get all missing" on a collection runs in the background, with progress, to the end
   - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
   - the panel's "Get the missing ones when I download the model" box is kept, and the popup's box follows it
+  - CivArchive turned off in Model Librarian's Settings (a 409): said plainly on a CivArchive page, and not asked again and again
   - the popup's Cancel cancels in Model Librarian; Retry carries on in Model Librarian when it still has the download
   - the right-click "Download with Model Librarian" menu is there
 
@@ -33,7 +34,10 @@ import make_media as M  # noqa: E402
 from e2e_util import own_world, worker  # noqa: E402
 
 CALLS = []
-RAW_3003 = {"id": 3003, "name": "Paper Lantern", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
+CIVARCHIVE = {"off": True}
+CIVARCHIVE_OFF = "Asking CivArchive is turned off in Model Librarian's Settings"
+SHA = "ab" * 32
+RAW_3003 ={"id": 3003, "name": "Paper Lantern", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
     {"id": 1, "name": "v2", "baseModel": "Krea 2", "files": [M.file(331, "paper_lantern_v2.safetensors", 0.2, ftype="Model")]},
     {"id": 2, "name": "v1", "baseModel": "Krea 2", "files": [M.file(332, "paper_lantern_v1.safetensors", 0.2, ftype="Model")]},
 ]}
@@ -58,11 +62,15 @@ async def ml(request: web.Request):
                                   "models": {str(i): models.get(str(i), {"status": "missing"}) for i in body.get("model_ids") or []}})
     if p == "/sm-fetcher/ext/jobs":
         return web.json_response({"jobs": [{"id": i, "status": "downloading", "done": 1, "total": 10, "speed": 1} for i in (request.query.get("ids") or "").split(",") if i]})
+    if p == "/sm-fetcher/ext/civarchive":  # (as Model Librarian 1.30.2 answers with CivArchive turned off in its Settings; else: no copy)
+        return web.json_response({"error": CIVARCHIVE_OFF}, status=409) if CIVARCHIVE["off"] else web.json_response({"status": "unknown"})
     return await M.ml(request)
 
 
 async def sites(request: web.Request):
-    """The staged sites, plus a collection page (/collections/<id>) with the same sample cards."""
+    """The staged sites, plus a collection page (/collections/<id>) with the same sample cards, and a CivArchive file page."""
+    if (request.host or "").split(":")[0] == "civarchive.com":
+        return M.page("Lumen XL - CivArchive", f"<h1>Lumen XL</h1><p>SHA256 {SHA}</p>", site="Sample archive") if request.path == f"/sha256/{SHA}" else web.Response(status=404)
     if request.path.startswith("/collections/"):
         cards = "".join(f'<a class="card" href="/models/{i}/{n.lower().replace(" ", "-")}"><img src="/samples/{k + 1}.jpg" alt="{n}"><div>{n}</div></a>'
                         for k, (i, n, _) in enumerate(M.CARDS))
@@ -96,7 +104,7 @@ async def run(check):
     profile = tempfile.mkdtemp(prefix="ml_ext_edge_")
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
-                             "--host-resolver-rules=MAP civitai.com 127.0.0.1, MAP huggingface.co 127.0.0.1",
+                             "--host-resolver-rules=MAP civitai.com 127.0.0.1, MAP huggingface.co 127.0.0.1, MAP civarchive.com 127.0.0.1",
                              "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
     try:
         sw = await worker()
@@ -213,6 +221,20 @@ async def run(check):
         check(kept and await c.js(f"{box}.checked") is True and await pop.js("document.getElementById('withNeeds').checked") is True, "  and ticked again")
         await ws.close()
 
+        # ---- CivArchive turned off in Model Librarian's Settings (it answers 409): said plainly, not as an error, and not asked over and over
+        ws, c = await M.tab(f"https://civarchive.com/sha256/{SHA}")
+        said = f"[...{M.R}.querySelectorAll('.body div')].find((d) => d.textContent === {json.dumps(CIVARCHIVE_OFF)})"
+        await M.open_panel(c, said)
+        check(await c.js(f"{said}.className") == "dim", "CivArchive turned off in Model Librarian: the panel says so, not as an error")
+        await asyncio.sleep(17)  # (an error is asked about again after 15 s)
+        asked = len(called("POST", "/sm-fetcher/ext/civarchive"))
+        check(asked == 1, f"  and it isn't asked again and again (asked {asked} time{'' if asked == 1 else 's'} in 17 s)")
+        CIVARCHIVE["off"] = False  # (turned on again in Settings: the panel, opened again, asks)
+        await c.js(f"{M.R}.querySelector('.head .x').click()")
+        await M.open_panel(c, f"[...{M.R}.querySelectorAll('.body div')].some((d) => d.textContent === 'No live copy to download.')")
+        check(len(called("POST", "/sm-fetcher/ext/civarchive")) == 2, "  the panel opened again asks again (the setting may have changed)")
+        await ws.close()
+
         # ---- popup: Cancel in Model Librarian; Retry carries on there
         for _ in range(40):
             q = await pop.js(queue)
@@ -255,7 +277,7 @@ async def main():
     certs = tempfile.mkdtemp(prefix="ml_media_cert_")
     cert, key = os.path.join(certs, "cert.pem"), os.path.join(certs, "key.pem")
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1",
-                    "-subj", "/CN=civitai.com", "-addext", "subjectAltName=DNS:civitai.com,DNS:huggingface.co"], check=True, capture_output=True)
+                    "-subj", "/CN=civitai.com", "-addext", "subjectAltName=DNS:civitai.com,DNS:huggingface.co,DNS:civarchive.com"], check=True, capture_output=True)
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     ctx.load_cert_chain(cert, key)
     site_app = web.Application()
