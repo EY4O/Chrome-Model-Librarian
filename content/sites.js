@@ -37,7 +37,8 @@
   const ICON = chrome.runtime.getURL("icons/icon32.png");
   const host = document.createElement("div");
   host.id = "model-librarian-ext";
-  const root = host.attachShadow({ mode: "open" });
+  // closed: the page's own scripts can't reach into the panel, so they can't read it or press its buttons
+  const root = host.attachShadow({ mode: "closed" });
   const wrap = Object.assign(document.createElement("div"), { className: "wrap" });
   root.append(Object.assign(document.createElement("style"), { textContent: CSS }), wrap);
 
@@ -134,7 +135,7 @@
       stateLabel(q, plan.status === "have" ? h("span", { class: "state ok" }, "✓ In your library")
         : h("button", { class: "dl", onclick: () => send({ type: "enqueue", item: { kind: "url", url: p.url, folder: s.folder, title: `${p.repo}: ${p.name}`, file: p.name, size: plan.size || null, pageUrl: p.url } }) }, "Download"))));
     body.append(h("div", { class: "row", style: "display:flex;align-items:center;gap:8px" }, h("span", { class: "dim" }, "Into"),
-      h("select", { onchange: (e) => { s.folder = e.target.value; planHf(); } }, FOLDERS.map((f) => h("option", { value: f, selected: f === s.folder }, f))),
+      h("select", { "data-list": "folder", "aria-label": "Folder in ComfyUI's models", onchange: (e) => { s.folder = e.target.value; planHf(); } }, FOLDERS.map((f) => h("option", { value: f, selected: f === s.folder }, f))),
       h("span", { class: "dim" }, `/${p.name}`)));
     body.append(h("div", { class: "dim" }, "The folder is a guess from the file's path and name: change it if it's wrong. The SHA256 HuggingFace lists is checked."));
   }
@@ -199,21 +200,52 @@
   }
 
   // ---------------------------------------------------------------- the panel
+  // A list in the panel (a <select>) and drawing the panel again. Every redraw makes the panel anew, and replacing a
+  // list that is open would close it under the mouse: an open list holds the redraw back, and it's tried again shortly.
+  // A closed one that has the focus is drawn like the rest (what's known of the folder just picked, a download's
+  // progress) and stays the very element on the page, with the new choices: it keeps the focus, so its arrow keys go
+  // on working and a screen reader doesn't read it out again each time.
+  let picked = false, held = null;
+  root.addEventListener("change", (e) => {  // (a list's own change: it has closed, and the panel follows at once)
+    if (e.target.tagName !== "SELECT") return;
+    picked = true;
+    setTimeout(() => { picked = false; });
+  }, true);
+  const focusedList = () => (root.activeElement && root.activeElement.tagName === "SELECT" ? root.activeElement : null);
+  const listOpen = () => {
+    const a = focusedList();
+    if (!a || picked) return false;
+    try { return a.matches(":open"); } catch { return true; }  // (a browser from before :open: open for as long as it has the focus)
+  };
+  function place(panel) {
+    const list = focusedList();
+    const twin = list && list.dataset.list ? panel.querySelector(`select[data-list="${list.dataset.list}"]`) : null;
+    const old = [...wrap.children];
+    wrap.append(panel);
+    try {
+      if (twin) {
+        const value = twin.value;  // (said again below: choices moved from one list to another don't keep which one is picked)
+        twin.parentNode.moveBefore(list, twin);
+        list.replaceChildren(...twin.children);
+        list.value = value;
+        twin.remove();
+      }
+    } catch { /* a browser that can't move it and leave it the focus: the new list is given the focus below */ }
+    for (const el of old) el.remove();
+    if (twin && twin.isConnected) twin.focus({ preventScroll: true });
+  }
+
   let drawn = null;  // the page the open panel last showed: while it's still that, it stays scrolled where it was
   function render() {
-    if (root.activeElement && root.activeElement.tagName === "SELECT") { // don't close a list someone has open
-      root.activeElement.addEventListener("blur", () => render(), { once: true });
-      return;
-    }
+    if (listOpen()) { held = held || setTimeout(() => { held = null; render(); }, 300); return; }
     // (the panel is drawn again on every step of a download: without this it would jump back to its top each time)
     const was = wrap.querySelector(".panel");
     const top = was && drawn === s.key ? was.scrollTop : 0;
-    wrap.replaceChildren();
-    if (!s.page) return void host.remove();
+    if (!s.page) { wrap.replaceChildren(); return void host.remove(); }
     if (!host.isConnected) document.documentElement.append(host);
     const dot = h("span", { class: "dot " + (s.conn.ok ? "ok" : "wait"), title: s.conn.ok ? `ComfyUI at ${s.conn.base}` : (s.conn.error || "ComfyUI isn't running") });
     if (!s.open) {
-      wrap.append(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "hf") planHf(); else { forgetDeclined(); lookupFiles(); } render(); } },
+      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "hf") planHf(); else { forgetDeclined(); lookupFiles(); } render(); } },
         h("img", { class: "ic", src: ICON, alt: "" }), "Download with Model Librarian", dot));
       return;
     }
@@ -223,7 +255,7 @@
     if (s.error) body.append(h("div", { class: "err" }, s.error));
     const panel = h("div", { class: "panel" }, h("div", { class: "head" }, h("img", { class: "ic", src: ICON, alt: "" }), "Model Librarian", dot,
       h("button", { class: "x", title: "Close", onclick: () => { s.open = false; render(); } }, "×")), body);
-    wrap.append(panel);
+    place(panel);
     panel.scrollTop = top;
     drawn = s.key;
   }

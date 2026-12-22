@@ -35,6 +35,15 @@ test("api: JSON back, errors carry Model Librarian's message and the status", as
   await assert.rejects(api("http://127.0.0.1:8188", "/ext/hello", {}, async () => res(403, "")), (e) => e.status === 403 && /--enable-cors-header/.test(e.message));
 });
 
+test("api: every POST carries JSON, also one with nothing to say (Cancel, Retry)", async () => {
+  const sent = [];
+  const keep = async (url, o) => { sent.push([o.method, o.headers["Content-Type"] || null, o.body ?? null]); return res(200, { ok: true }); };
+  await api("http://x", "/jobs/j1/cancel", { method: "POST" }, keep);
+  await api("http://x", "/ext/download", { method: "POST", body: { version_id: 1 } }, keep);
+  await api("http://x", "/ext/hello", {}, keep);
+  assert.deepEqual(sent, [["POST", "application/json", "{}"], ["POST", "application/json", '{"version_id":1}'], ["GET", null, null]]);
+});
+
 test("detect: the first port with Model Librarian, or why not", async () => {
   const up = { "http://127.0.0.1:8000": res(200, { app: "model-librarian", version: "1.20.0", civitai_key: true, free_bytes: 5 }) };
   let r = await detect("", async (url) => up[new URL(url).origin] || Promise.reject(new TypeError("refused")));

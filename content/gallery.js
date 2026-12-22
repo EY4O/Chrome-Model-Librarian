@@ -201,7 +201,8 @@
 
   // ---------------------------------------------------------------- the save button on a picture
   const box = document.createElement("div");
-  const root = box.attachShadow({ mode: "open" });
+  // closed: the page's own scripts can't reach the button, so they can't press it
+  const root = box.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
     :host { all: initial; }
     button { position: fixed; z-index: 2147483000; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 8px; border-radius: 999px;
@@ -223,6 +224,14 @@
   };
   let target = null, hideTimer = null;
   document.documentElement.append(box);
+  // After the extension is updated or reloaded, this page's script is cut off from it until the page is reloaded:
+  // the button says so, instead of waiting for an answer that can't come.
+  const STALE = {};
+  const send = async (msg) => {
+    try { return await chrome.runtime.sendMessage(msg); }
+    catch (e) { return !chrome.runtime?.id || /context invalidated/i.test(String(e && e.message)) ? STALE : { error: String((e && e.message) || e) }; }
+  };
+  const stale = () => { label.textContent = "Reload the page"; btn.title = "Model Librarian for Chrome was updated: reload this page to save pictures again."; };
 
   const place = () => {
     if (!target || !target.isConnected) return hide();
@@ -248,9 +257,11 @@
     e.stopPropagation();
     const img = target;
     if (!img) return;
+    if (!chrome.runtime?.id) return stale();
     label.textContent = "Saving…";
     const items = await itemsFor(img);
-    const r = await chrome.runtime.sendMessage({ type: "gallerySave", items }).catch((err) => ({ error: err.message }));
+    const r = await send({ type: "gallerySave", items });
+    if (r === STALE) return stale();
     const shown = r && r.saved ? AS_SHOWN[items[0].asShown] : null;  // (not the post's own picture: said, not passed off as one)
     label.textContent = r && r.saved ? (shown ? "Saved as shown" : r.saved > 1 ? `Saved ${r.saved}` : "Saved ✓") : "Didn't save";
     btn.title = r && r.error ? r.error : shown || TITLE;

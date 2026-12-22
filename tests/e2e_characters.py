@@ -32,7 +32,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import worker  # noqa: E402
+from e2e_util import R, ROOTS, open_panel, own, worker  # noqa: E402
 
 HOSTS = ["danbooru.donmai.us", "cdn.donmai.us", "gelbooru.com", "img3.gelbooru.com", "civitai.com"]
 LORA_MODEL = {"id": 5001, "name": "Aurelia (Lighthouse Tales)", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -124,7 +124,8 @@ async def ml(request: web.Request):
     return web.json_response({"error": "not here"}, status=404)
 
 
-PANEL = "[...document.querySelectorAll('div')].map((d) => d.shadowRoot).filter(Boolean).find((r) => r.querySelector('.panel'))"
+# (the panel is out of the page's reach, so a script on the site can't press Save in it: the checks look at it as the extension's own script does)
+PANEL = f"{ROOTS}.find((r) => r.querySelector('.panel'))"
 
 
 async def run(check, downloads):
@@ -141,7 +142,7 @@ async def run(check, downloads):
     async def panel_text(c, want, timeout=20):
         t = time.time()
         while time.time() - t < timeout:
-            txt = await c.js(f"(() => {{ const r = {PANEL}; return r ? r.querySelector('.panel').innerText : ''; }})()")
+            txt = await own(c).js(f"(() => {{ const r = {PANEL}; return r ? r.querySelector('.panel').innerText : ''; }})()")
             if want.lower() in (txt or "").lower():  # (the group names are shown in capitals)
                 return txt
             await asyncio.sleep(0.25)
@@ -149,7 +150,7 @@ async def run(check, downloads):
         return txt or ""
 
     async def click(c, selector):
-        await c.js(f"{PANEL}.querySelector({json.dumps(selector)}).click()")
+        await own(c).js(f"{PANEL}.querySelector({json.dumps(selector)}).click()")
 
     try:
         sw = await worker()
@@ -169,17 +170,18 @@ async def run(check, downloads):
               "  the panel: the character, its look from Danbooru's related tags with how often each tag is on its posts")
         check(any(h == "danbooru.donmai.us" and p == "/related_tag.json" and "solo rating:g" in q for h, p, q in SEEN),
               "  Danbooru asked for the character's solo, general posts")
-        order = await c.js(f"[...{PANEL}.querySelectorAll('.chip')].map((b) => b.className.split(' ')[1] + ':' + b.firstChild.textContent).join('|')")
+        order = await own(c).js(f"[...{PANEL}.querySelectorAll('.chip')].map((b) => b.className.split(' ')[1] + ':' + b.firstChild.textContent).join('|')")
         check("appearance:long hair" in order and "outfit:straw hat" in order and "outfit:white dress" in order and "skip:freckles" in order and "skip:smile" in order,
               f"  sorted: hair and eyes in appearance, the hat and dress in outfit, the smile skipped ({order[:160]}…)")
-        keys = await c.js(f"""(() => {{ window.__keys = 0; document.addEventListener('keydown', () => window.__keys++);
+        keys = await own(c).js(f"""(() => {{ window.__keys = 0; document.addEventListener('keydown', () => window.__keys++);
             const i = {PANEL}.querySelector('input[data-field]'); i.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'a', bubbles: true, composed: true }}));
             return window.__keys; }})()""")
         check(keys == 0, "  keys typed in the panel don't reach the page (its own shortcuts)")
+        check(await c.js("[...document.querySelectorAll('*')].every((e) => !e.shadowRoot)"), "  the panel is closed to the page's own scripts (they can't press Save in it)")
         if os.environ.get("ML_E2E_SHOTS"):  # a look at the panel (a folder to save it in)
             await M.shot(c, os.path.join(os.environ["ML_E2E_SHOTS"], "characters-panel.png"))
-        await c.js(f"[...{PANEL}.querySelectorAll('.chip')].find((b) => b.firstChild.textContent === 'freckles').click()")
-        moved = await c.js(f"[...{PANEL}.querySelectorAll('.chip')].find((b) => b.firstChild.textContent === 'freckles').className")
+        await own(c).js(f"[...{PANEL}.querySelectorAll('.chip')].find((b) => b.firstChild.textContent === 'freckles').click()")
+        moved = await own(c).js(f"[...{PANEL}.querySelectorAll('.chip')].find((b) => b.firstChild.textContent === 'freckles').className")
         check("appearance" in moved, "  a skipped tag clicked moves to appearance")
         await click(c, '[data-act="save"]')
         txt = await panel_text(c, "Model Librarian.")
@@ -198,7 +200,7 @@ async def run(check, downloads):
         await click(c, '[data-act="close"]')
         await c.js("document.querySelector('.ml-char-add').click()")
         txt = await panel_text(c, "Add as outfit")
-        check("Add as outfit to Aurelia" in txt and await c.js(f"{PANEL}.querySelector('[data-field=outfitName]').value") == "post 4242",
+        check("Add as outfit to Aurelia" in txt and await own(c).js(f"{PANEL}.querySelector('[data-field=outfitName]').value") == "post 4242",
               "  a character you have: Add as outfit to it, named after the post")
         await click(c, '[data-act="close"]')
         await ws.close()
@@ -213,7 +215,7 @@ async def run(check, downloads):
         check(bool(r and r.get("saved") == 1), f"saved from a post ({r})")
         offer = ""
         for _ in range(60):
-            offer = await c.js(f"(() => {{ const o = ({PANEL})?.querySelector('.offer'); return o && !o.hidden ? o.innerText : ''; }})()") or ""
+            offer = await own(c).js(f"(() => {{ const o = ({PANEL})?.querySelector('.offer'); return o && !o.hidden ? o.innerText : ''; }})()") or ""
             if offer:
                 break
             await asyncio.sleep(0.25)
@@ -228,11 +230,11 @@ async def run(check, downloads):
               f"  the saved note lists the post's characters, each as + Character would file it ({nc})")
         if os.environ.get("ML_E2E_SHOTS"):
             await M.shot(c, os.path.join(os.environ["ML_E2E_SHOTS"], "characters-offer.png"))
-        await c.js(f"{PANEL}.querySelector('[data-act=\"offer-open\"]').click()")
+        await own(c).js(f"{PANEL}.querySelector('[data-act=\"offer-open\"]').click()")
         txt = await panel_text(c, "Link to one of yours")
         if os.environ.get("ML_E2E_SHOTS"):
             await M.shot(c, os.path.join(os.environ["ML_E2E_SHOTS"], "characters-link.png"))
-        pressed = await c.js(f"[...{PANEL}.querySelectorAll('.pick[aria-pressed=true]')].map((b) => b.innerText).join('|')")
+        pressed = await own(c).js(f"[...{PANEL}.querySelectorAll('.pick[aria-pressed=true]')].map((b) => b.innerText).join('|')")
         check("Lumen Vale" in (pressed or "") and "the name stays yours" in txt, f"  Add or link: yours by the same name in the other order, picked ({pressed!r})")
         n = len(POSTED)
         await click(c, '[data-act="save"]')
@@ -301,14 +303,14 @@ async def run(check, downloads):
         # ---- CivitAI: a LoRA you have, linked to a character
         HAVE[:] = [{"id": "chr_00000001", "tag": TAG, "name": "Aurelia", "outfits": ["default"], "has_image": True}]
         ws, c = await M.tab("https://civitai.com/models/5001/aurelia", scale=1)
-        link = f"[...{M.R}.querySelectorAll('button')].find((b) => b.textContent === 'Link to a character')"
-        await M.open_panel(c, f"!!({link})")
-        check(await c.js(f"!!({link})"), "CivitAI: a LoRA you have offers Link to a character")
-        await c.js(f"{link}.click()")
-        await c.wait(f"{M.R}.querySelector('select.pick')", 15)
-        await c.js(f"(() => {{ const s = {M.R}.querySelector('select.pick'); s.value = 'chr_00000001'; s.dispatchEvent(new Event('change')); }})()")
-        await c.wait(f"{M.R}.querySelector('.link .ok')", 15)
-        said = await c.js(f"{M.R}.querySelector('.link').textContent")
+        link = f"[...{R}.querySelectorAll('button')].find((b) => b.textContent === 'Link to a character')"
+        await open_panel(own(c), f"!!({link})")
+        check(await own(c).js(f"!!({link})"), "CivitAI: a LoRA you have offers Link to a character")
+        await own(c).js(f"{link}.click()")
+        await own(c).wait(f"{R}.querySelector('select.pick')", 15)
+        await own(c).js(f"(() => {{ const s = {R}.querySelector('select.pick'); s.value = 'chr_00000001'; s.dispatchEvent(new Event('change')); }})()")
+        await own(c).wait(f"{R}.querySelector('.link .ok')", 15)
+        said = await own(c).js(f"{R}.querySelector('.link').textContent")
         check(LINKED == [("chr_00000001", {"name": "chars/aurelia_v2.safetensors"})] and "Aurelia's LoRA" in said,
               f"  linked in Model Librarian by its file in your library ({LINKED}, {said})")
         await ws.close()

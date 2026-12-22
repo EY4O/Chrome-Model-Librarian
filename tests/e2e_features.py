@@ -7,6 +7,9 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
   - "Get all missing" on a collection runs in the background, with progress, to the end
   - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
   - the panel's "Get the missing ones when I download the model" box is kept, and the popup's box follows it
+  - the panel and the card badges are closed to the page's own scripts: they can't read them or press their buttons
+  - the version list (and HuggingFace's folder list) changed from the keyboard: the panel follows at once, the list keeps
+    the focus, one click on Download gets what was picked, and an open list isn't closed by a redraw
   - CivArchive turned off in Model Librarian's Settings (a 409): said plainly on a CivArchive page, and not asked again and again
   - the popup's Cancel cancels in Model Librarian; Retry carries on in Model Librarian when it still has the download
   - the right-click "Download with Model Librarian" menu is there
@@ -31,7 +34,7 @@ from aiohttp import web
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import own_world, worker  # noqa: E402
+from e2e_util import OPEN, Own, R, key, open_panel, own_world, worker  # noqa: E402
 
 CALLS = []
 CIVARCHIVE = {"off": True}
@@ -82,22 +85,37 @@ def called(method, path, **match):
     return [c for c in CALLS if c[0] == method and c[1] == path and all(c[3].get(k) == v for k, v in match.items())]
 
 
-async def scrolled_then_redrawn(c, pop):
+async def scrolled_then_redrawn(x, pop):
     """Scroll the open panel, then have it drawn again as a download's progress does (the queue changes): how far it
     could scroll, where it was put, whether it was drawn again, and where it is now."""
-    panel = f"{M.R}.querySelector('.panel')"
-    room = await c.js(f"{panel}.scrollHeight - {panel}.clientHeight")
-    await c.js(f"{panel}.scrollTop = Math.min(60, {room}); {panel}.__before = true; 1")
-    top = await c.js(f"{panel}.scrollTop")
-    await pop.js("""chrome.storage.local.get({ queue: [] }).then(({ queue }) => { if (!queue.length) throw new Error('nothing queued');
-        return chrome.storage.local.set({ queue: queue.map((x, i) => (i ? x : { ...x, nudged: Date.now() })) }); })""")
+    panel = f"{R}.querySelector('.panel')"
+    room = await x.js(f"{panel}.scrollHeight - {panel}.clientHeight")
+    await x.js(f"{panel}.scrollTop = Math.min(60, {room}); {panel}.__before = true; 1")
+    top = await x.js(f"{panel}.scrollTop")
+    await pop.js(NUDGE)
     redrawn = False
     for _ in range(30):
-        redrawn = not await c.js(f"!!{panel}.__before")
+        redrawn = not await x.js(f"!!{panel}.__before")
         if redrawn:
             break
         await asyncio.sleep(0.1)
-    return room, top, redrawn, await c.js(f"{panel}.scrollTop")
+    return room, top, redrawn, await x.js(f"{panel}.scrollTop")
+
+
+NUDGE = """chrome.storage.local.get({ queue: [] }).then(({ queue }) => { if (!queue.length) throw new Error('nothing queued');
+    return chrome.storage.local.set({ queue: queue.map((x, i) => (i ? x : { ...x, nudged: Date.now() })) }); })"""
+
+
+async def drawn_again(x, pop, within=3.0):
+    """Mark the open panel, change the queue as a download's progress does, and say whether the panel was drawn again."""
+    panel = f"{R}.querySelector('.panel')"
+    await x.js(f"{panel}.__before = true; 1")
+    await pop.js(NUDGE)
+    for _ in range(int(within / 0.1)):
+        if not await x.js(f"!!{panel}.__before"):
+            return True
+        await asyncio.sleep(0.1)
+    return False
 
 
 async def run(check):
@@ -117,11 +135,19 @@ async def run(check):
 
         # ---- a collection page: "↑ Get update" on a card
         ws, c = await M.tab("https://civitai.com/models")
+        x = Own(c)
         badge = "[...document.querySelectorAll('a[href*=\"/models/3003\"] .ml-badge')][0]"
-        await c.wait(f"{badge} && {badge}.textContent.includes('Get update')", 30)
+        await c.wait(f"{badge} && {badge}.dataset.s === 'update'", 30)
         url0 = await c.js("location.href")
-        await c.js(f"{badge}.click()")
-        await c.wait(f"{badge} && {badge}.textContent.includes('queued')", 20)
+        # (a script on the page can't read the badge or press it: its words and its click are out of the page's reach)
+        hidden = await c.js(f"{badge}.shadowRoot === null && {badge}.textContent === ''")
+        await c.js(f"""(() => {{ const stay = (e) => e.preventDefault(); document.addEventListener('click', stay, true);
+            {badge}.click(); document.removeEventListener('click', stay, true); }})()""")
+        await asyncio.sleep(1)
+        check(hidden and not await pop.js(queue) and await x.js(f"{OPEN}({badge}).textContent") == "↑ Get update",
+              "Get update: a script on the page can't press the badge (or read it)")
+        await x.js(f"{OPEN}({badge}).firstChild.click()")
+        await c.wait(f"{badge} && {badge}.dataset.s === 'queued'", 20)
         q = await pop.js(queue)
         item = next((x for x in q if x.get("versionId") == 1), None)
         check(item is not None and await c.js("location.href") == url0, f"Get update: the newer version is queued, the card's link isn't followed ({item and item['title']})")
@@ -136,6 +162,7 @@ async def run(check):
         # ---- "Get all missing": a background job with progress, to the end
         await ws.close()
         ws, c = await M.tab("https://civitai.com/collections/77")
+        x = Own(c)
         await c.wait("document.querySelectorAll('.ml-badge').length >= 5", 30)
 
         # ---- the card badges: the page isn't searched while it sits still; a card that comes later, or changes, is seen
@@ -168,13 +195,13 @@ async def run(check):
             reused = False
         check(reused, "  a card pointed at another model gets that model's badge (or loses its own)")
 
-        await M.open_panel(c, f"[...{M.R}.querySelectorAll('button')].some((b) => b.textContent.startsWith('Get all'))")
-        n_missing = await c.js(f"Number(([...{M.R}.querySelectorAll('button')].find((b) => /Get all \\d+ missing/.test(b.textContent)) || {{}}).textContent.match(/\\d+/)[0])")
-        await c.js(f"[...{M.R}.querySelectorAll('button')].find((b) => /Get all \\d+ missing/.test(b.textContent)).click()")
+        await open_panel(x, f"[...{R}.querySelectorAll('button')].some((b) => b.textContent.startsWith('Get all'))")
+        n_missing = await x.js(f"Number(([...{R}.querySelectorAll('button')].find((b) => /Get all \\d+ missing/.test(b.textContent)) || {{}}).textContent.match(/\\d+/)[0])")
+        await x.js(f"[...{R}.querySelectorAll('button')].find((b) => /Get all \\d+ missing/.test(b.textContent)).click()")
         saw_progress = False
         for _ in range(240):
             st = await pop.js("chrome.storage.local.get({ collect: null }).then((s) => s.collect)")
-            text = await c.js(f"{M.R}.querySelector('.body')?.innerText || ''")
+            text = await x.js(f"{R}.querySelector('.body')?.innerText || ''")
             saw_progress = saw_progress or "Queueing models" in text
             if st and not st["pending"]:
                 break
@@ -182,26 +209,43 @@ async def run(check):
         check(st and st["total"] == n_missing and len(st["results"]) == n_missing and not st["pending"],
               f"collection: every missing model handled in the background ({len(st['results']) if st else 0} of {n_missing})")
         await asyncio.sleep(0.6)
-        text = await c.js(f"{M.R}.querySelector('.body')?.innerText || ''")
+        text = await x.js(f"{R}.querySelector('.body')?.innerText || ''")
         summary = next((l for l in text.splitlines() if re.match(r"^\d+ queued", l)), "")
         check(bool(summary), f"  the panel shows the outcome ({summary!r})")
 
         # ---- the open panel stays where you scrolled it when it's drawn again (every step of a download does that)
         await c.call("Emulation.setDeviceMetricsOverride", width=1280, height=380, deviceScaleFactor=2, mobile=False)  # (short: the panel scrolls)
         await asyncio.sleep(0.4)
-        room, top, redrawn, now = await scrolled_then_redrawn(c, pop)
+        room, top, redrawn, now = await scrolled_then_redrawn(x, pop)
         check(room > 20 and top > 0 and redrawn and now == top, f"the CivitAI panel stays where you scrolled it when a download moves on ({top} -> {now}; drawn again: {redrawn})")
         await ws.close()
         ws, c = await M.tab("https://huggingface.co/sample-org/aurora-diffusion/blob/main/split_files/text_encoders/sample_te_fp8.safetensors", 1280, 180)
-        await M.open_panel(c, f"{M.R}.querySelector('.item button.dl, .item .state')")
-        room, top, redrawn, now = await scrolled_then_redrawn(c, pop)
+        x = Own(c)
+        await open_panel(x, f"{R}.querySelector('.item button.dl, .item .state')")
+        room, top, redrawn, now = await scrolled_then_redrawn(x, pop)
         check(top > 20 and redrawn and now == top, f"  and so does the HuggingFace one ({top} -> {now}; drawn again: {redrawn})")
+        # ---- its folder list, changed from the keyboard (the list keeps the focus): the next click downloads into that folder
+        lst = f"{R}.querySelector('select[data-list=folder]')"
+        was = await x.js(f"{lst}.focus(); {lst}.value")
+        await key(c, "ArrowDown", 40)
+        await asyncio.sleep(1.2)  # (what Model Librarian knows of the file in that folder is asked, and drawn)
+        now = await x.js(f"{lst}.value")
+        kept = await x.js(f"{R}.activeElement === {lst}")
+        await x.press(f"{R}.querySelector('.item button.dl')")
+        for _ in range(20):
+            got = [i for i in await pop.js(queue) if i.get("kind") == "url"]
+            if got:
+                break
+            await asyncio.sleep(0.25)
+        check(now != was and kept and len(got) == 1 and got[0].get("folder") == now,
+              f"the HuggingFace folder list, changed from the keyboard: one click on Download gets it into that folder ({was} -> {now}; queued into {[i.get('folder') for i in got]})")
         await ws.close()
 
         # ---- the panel's own "Get the missing ones when I download the model" box: the choice is kept, and the popup's box follows
         ws, c = await M.tab("https://civitai.com/models/3001/aurora-diffusion?modelVersionId=30011")
-        box = f"{M.R}.querySelector('.needs input[type=checkbox]')"
-        await M.open_panel(c, box)
+        x = Own(c)
+        box = f"{R}.querySelector('.needs input[type=checkbox]')"
+        await open_panel(x, box)
         with_needs = "chrome.storage.local.get({ settings: {} }).then((s) => (s.settings.withNeeds === undefined ? null : s.settings.withNeeds))"
 
         async def kept_as(want):
@@ -211,27 +255,66 @@ async def run(check):
                     return True
                 await asyncio.sleep(0.1)
             return False
-        was = await c.js(f"{box}.checked")
-        await c.js(f"{box}.click()")
+        was = await x.js(f"{box}.checked")
+        await x.js(f"{box}.click()")
         kept = await kept_as(False)
-        check(was is True and kept and await c.js(f"{box}.checked") is False and await pop.js("document.getElementById('withNeeds').checked") is False,
+        check(was is True and kept and await x.js(f"{box}.checked") is False and await pop.js("document.getElementById('withNeeds').checked") is False,
               f"the panel's 'Get the missing ones' box, unticked: the choice is kept, and the popup's box follows (kept: {kept})")
-        await c.js(f"{box}.click()")
+        await x.js(f"{box}.click()")
         kept = await kept_as(True)
-        check(kept and await c.js(f"{box}.checked") is True and await pop.js("document.getElementById('withNeeds').checked") is True, "  and ticked again")
+        check(kept and await x.js(f"{box}.checked") is True and await pop.js("document.getElementById('withNeeds').checked") is True, "  and ticked again")
+
+        # ---- the panel is out of the page's reach: a script on the site can't read it or press its buttons
+        check(await c.js("(() => { const h = document.getElementById('model-librarian-ext'); return !!h && h.shadowRoot === null && h.textContent === ''; })()"),
+              "the panel is closed to the page's own scripts (they can't read it, or press Download)")
+
+        # ---- the version list, changed from the keyboard (the list keeps the focus): the files follow, and the next click counts
+        lst = f"{R}.querySelector('select[data-list=version]')"
+        rows = f"[...{R}.querySelectorAll('.file .fn')].map((e) => e.textContent).join(' ')"
+        await x.js(f"{lst}.focus(); {lst}.__mine = true; 1")
+        await key(c, "ArrowDown", 40)
+        await asyncio.sleep(0.5)
+        picked, shown = await x.js(f"{lst}.selectedOptions[0].textContent"), await x.js(rows)
+        check("NVFP4" in picked and "nvfp4" in shown and "int4" not in shown, f"the version list, changed from the keyboard: the files follow at once ({picked!r}: {shown})")
+        check(await x.js(f"{R}.activeElement === {lst} && {lst}.__mine === true"), "  the list keeps the focus (it is still the same list: the arrow keys go on working)")
+        before = {i["key"] for i in await pop.js(queue)}
+        await x.press(f"{R}.querySelector('.file button.dl')")
+        for _ in range(20):
+            new = [i for i in await pop.js(queue) if i["key"] not in before and i.get("kind") != "companion"]
+            if new:
+                break
+            await asyncio.sleep(0.25)
+        check(len(new) == 1 and new[0].get("versionId") == 30012, f"  and one click on Download gets that version ({[i.get('file') for i in new]})")
+        await x.js(f"{lst}.focus(); 1")
+        check(await drawn_again(x, pop) and await x.js(f"{R}.activeElement === {lst}"), "  a download's progress is drawn while the list has the focus (it used to wait until the focus left)")
+        # (an open list isn't closed under the mouse: the panel waits until it has closed)
+        await x.press(lst)
+        await asyncio.sleep(0.5)
+        if await x.js(f"(() => {{ try {{ return {lst}.matches(':open'); }} catch {{ return false; }} }})()"):
+            waited = not await drawn_again(x, pop, 1.2) and await x.js(f"{lst}.matches(':open')")
+            await key(c, "Escape", 27)
+            for _ in range(30):
+                after = not await x.js(f"!!{R}.querySelector('.panel').__before")
+                if after:
+                    break
+                await asyncio.sleep(0.1)
+            check(waited and after, f"  an open list isn't closed by a redraw: the panel is drawn again once the list has closed (waited: {waited}, drawn after: {after})")
+        else:
+            print("NOTE   the list didn't open in this browser without a window: an open list and a redraw weren't checked")
         await ws.close()
 
         # ---- CivArchive turned off in Model Librarian's Settings (it answers 409): said plainly, not as an error, and not asked over and over
         ws, c = await M.tab(f"https://civarchive.com/sha256/{SHA}")
-        said = f"[...{M.R}.querySelectorAll('.body div')].find((d) => d.textContent === {json.dumps(CIVARCHIVE_OFF)})"
-        await M.open_panel(c, said)
-        check(await c.js(f"{said}.className") == "dim", "CivArchive turned off in Model Librarian: the panel says so, not as an error")
+        x = Own(c)
+        said = f"[...{R}.querySelectorAll('.body div')].find((d) => d.textContent === {json.dumps(CIVARCHIVE_OFF)})"
+        await open_panel(x, said)
+        check(await x.js(f"{said}.className") == "dim", "CivArchive turned off in Model Librarian: the panel says so, not as an error")
         await asyncio.sleep(17)  # (an error is asked about again after 15 s)
         asked = len(called("POST", "/sm-fetcher/ext/civarchive"))
         check(asked == 1, f"  and it isn't asked again and again (asked {asked} time{'' if asked == 1 else 's'} in 17 s)")
         CIVARCHIVE["off"] = False  # (turned on again in Settings: the panel, opened again, asks)
-        await c.js(f"{M.R}.querySelector('.head .x').click()")
-        await M.open_panel(c, f"[...{M.R}.querySelectorAll('.body div')].some((d) => d.textContent === 'No live copy to download.')")
+        await x.js(f"{R}.querySelector('.head .x').click()")
+        await open_panel(x, f"[...{R}.querySelectorAll('.body div')].some((d) => d.textContent === 'No live copy to download.')")
         check(len(called("POST", "/sm-fetcher/ext/civarchive")) == 2, "  the panel opened again asks again (the setting may have changed)")
         await ws.close()
 

@@ -69,7 +69,8 @@
   const ICON = chrome.runtime.getURL("icons/icon32.png");
   const host = document.createElement("div");
   host.id = "model-librarian-ext";
-  const root = host.attachShadow({ mode: "open" });
+  // closed: the page's own scripts can't reach into the panel, so they can't read it or press its buttons
+  const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
   style.textContent = CSS;
   const wrap = document.createElement("div");
@@ -300,7 +301,7 @@
     }
     const box = h("div", { class: "link" });
     if (st.phase === "pick") {
-      const sel = h("select", { class: "pick", "aria-label": "Character to link it to" }, h("option", { value: "" }, "Pick a character…"),
+      const sel = h("select", { class: "pick", "data-list": `link-${v.id}`, "aria-label": "Character to link it to" }, h("option", { value: "" }, "Pick a character…"),
         ...st.list.map((c) => h("option", { value: c.id }, c.series ? `${c.name} (${c.series})` : c.name)));
       sel.addEventListener("change", () => { if (sel.value) link(sel.value, st.list.find((c) => c.id === sel.value)?.name || "the character"); });
       box.append(sel);
@@ -418,24 +419,55 @@
     return { good: "✓ ", slow: "◐ ", no: "✗ " }[best] || "";
   }
 
+  // A list in the panel (a <select>) and drawing the panel again. Every redraw makes the panel anew, and replacing a
+  // list that is open would close it under the mouse: an open list holds the redraw back, and it's tried again shortly.
+  // A closed one that has the focus is drawn like the rest (the files of the version just picked, a download's
+  // progress) and stays the very element on the page, with the new choices: it keeps the focus, so its arrow keys go
+  // on working and a screen reader doesn't read it out again each time.
+  let picked = false, held = null;
+  root.addEventListener("change", (e) => {  // (a list's own change: it has closed, and the panel follows at once)
+    if (e.target.tagName !== "SELECT") return;
+    picked = true;
+    setTimeout(() => { picked = false; });
+  }, true);
+  const focusedList = () => (root.activeElement && root.activeElement.tagName === "SELECT" ? root.activeElement : null);
+  const listOpen = () => {
+    const a = focusedList();
+    if (!a || picked) return false;
+    try { return a.matches(":open"); } catch { return true; }  // (a browser from before :open: open for as long as it has the focus)
+  };
+  function place(panel) {
+    const list = focusedList();
+    const twin = list && list.dataset.list ? panel.querySelector(`select[data-list="${list.dataset.list}"]`) : null;
+    const old = [...wrap.children];
+    wrap.append(panel);
+    try {
+      if (twin) {
+        const value = twin.value;  // (said again below: choices moved from one list to another don't keep which one is picked)
+        twin.parentNode.moveBefore(list, twin);
+        list.replaceChildren(...twin.children);
+        list.value = value;
+        twin.remove();
+      }
+    } catch { /* a browser that can't move it and leave it the focus: the new list is given the focus below */ }
+    for (const el of old) el.remove();
+    if (twin && twin.isConnected) twin.focus({ preventScroll: true });
+  }
+
   let drawn = null;  // what the open panel last showed: while it's still that, it stays scrolled where it was
   function render() {
-    if (root.activeElement && root.activeElement.tagName === "SELECT") { // don't close a list someone has open
-      root.activeElement.addEventListener("blur", () => render(), { once: true });
-      return;
-    }
+    if (listOpen()) { held = held || setTimeout(() => { held = null; render(); }, 300); return; }
     // (the panel is drawn again on every step of a download: without this it would jump back to its top each time)
     const was = wrap.querySelector(".panel");
     const view = `${s.key}|${s.imageUrl || ""}`;
     const top = was && drawn === view ? was.scrollTop : 0;
-    wrap.replaceChildren();
-    if (!s.page) return void host.remove();
+    if (!s.page) { wrap.replaceChildren(); return void host.remove(); }
     if (!host.isConnected) document.documentElement.append(host);
     const dot = h("span", { class: "dot " + (s.conn.ok ? "ok" : "wait"), title: s.conn.ok ? `ComfyUI at ${s.conn.base}` : (s.conn.error || "ComfyUI isn't running") });
     const isModel = s.page.kind === "model";
     const isCollection = s.page.kind === "collection";
     if (!s.open) {
-      wrap.append(h("button", { class: "pill", onclick: () => { s.open = true; if (!isModel && !isCollection && !s.recipe && !s.error) loadRecipe(s.imageUrl || s.page.url); render(); } },
+      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; if (!isModel && !isCollection && !s.recipe && !s.error) loadRecipe(s.imageUrl || s.page.url); render(); } },
         h("img", { src: ICON, alt: "" }), isModel ? "Download with Model Librarian" : isCollection ? "Get this collection with Model Librarian" : "Get its models with Model Librarian", dot));
       return;
     }
@@ -468,7 +500,7 @@
             h("button", { class: "dl small", onclick: () => { s.versionId = newest.id; download(newest, nf); } }, "Get update")));
         }
         if (m.versions.length > 1) {
-          body.append(h("select", { onchange: (e) => { s.versionId = Number(e.target.value); render(); } },
+          body.append(h("select", { "data-list": "version", "aria-label": "Version", onchange: (e) => { s.versionId = Number(e.target.value); render(); } },
             m.versions.map((x) => h("option", { value: x.id, selected: x.id === v.id }, `${versionMark(x)}${x.name}${x.baseModel ? ` · ${x.baseModel}` : ""}`))));
         } else body.append(h("div", { class: "dim" }, `${v.name}${v.baseModel ? ` · ${v.baseModel}` : ""}`));
         if (v.access) body.append(h("div", { class: "warn" }, `${v.access}. Your CivitAI key in Model Librarian is enough once you've bought it.`));
@@ -488,7 +520,7 @@
       h("div", { class: "head" }, h("img", { src: ICON, alt: "" }), "Model Librarian", dot, isModel ? laterButton() : null,
         h("button", { class: "x", style: isModel ? "margin-left:4px" : "", title: "Close", onclick: () => { s.open = false; render(); } }, "×")),
       body);
-    wrap.append(panel);
+    place(panel);
     panel.scrollTop = top;
     drawn = view;
   }
@@ -649,15 +681,19 @@
       const b = document.createElement("span");
       b.className = "ml-badge";
       b.dataset.s = want;
-      b.textContent = want === "have" ? "✓ Have" : want === "queued" ? "✓ Update queued" : "↑ Get update";
+      // (its words, and the click that gets the update, are kept out of the page's reach, as the panel is)
+      const face = document.createElement("span");
+      face.style.cssText = "display:block;padding:2px 7px;";
+      face.textContent = want === "have" ? "✓ Have" : want === "queued" ? "✓ Update queued" : "↑ Get update";
+      b.attachShadow({ mode: "closed" }).append(face);
       b.title = want === "have" ? `In your library (Model Librarian)${st.files > 1 ? `: ${st.files} files` : ""}`
         : want === "queued" ? "In the download list (toolbar popup)" : `You have it; ${st.update ? st.update.name : "a newer version"} is out. Click to download it (best file for your PC)`;
       const button = want === "update";
-      b.style.cssText = `position:absolute;top:8px;left:8px;z-index:20;pointer-events:${button ? "auto" : "none"};${button ? "cursor:pointer;" : ""}padding:2px 7px;border-radius:999px;font:700 11px/16px system-ui,sans-serif;`
+      b.style.cssText = `position:absolute;top:8px;left:8px;z-index:20;pointer-events:${button ? "auto" : "none"};${button ? "cursor:pointer;" : ""}border-radius:999px;font:700 11px/16px system-ui,sans-serif;`
         + (want === "have" ? "background:rgba(22,101,52,.92);color:#dcfce7;" : "background:rgba(47,124,246,.95);color:#fff;");
       if (button) {
         const id = idOf(a);
-        b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); getUpdate(id, st, b); }); // not the card's link
+        face.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); getUpdate(id, st, face); }); // not the card's link
       }
       a.append(b);
     }

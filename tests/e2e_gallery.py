@@ -10,6 +10,8 @@ copies of the sites it knows (never the real sites): Pixiv, X, Danbooru and Pawc
   - a post that can't be read is saved as the page shows it, and the button says so
   - a "Save from this page" carries on when the popup is closed, and a notification says how it went
   - the right-click "Save to Model Librarian Gallery" menu is there
+  - the save button is closed to the page's own scripts, and on a page that was open while the extension was updated
+    it says to reload the page
 
   python tests/e2e_gallery.py
 
@@ -33,7 +35,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import close_pages, worker  # noqa: E402
+from e2e_util import ROOTS, close_pages, own, worker  # noqa: E402
 
 HOSTS = ["www.pixiv.net", "i.pximg.net", "x.com", "pbs.twimg.com", "danbooru.donmai.us", "pawchive.pw", "n2.pawchive.pw", "img.pawchive.pw",
          "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net"]
@@ -188,11 +190,14 @@ async def run(check, downloads):
 
         # ---- Pixiv: the save button on the picture -> the original, with its note
         ws, c = await M.tab("https://www.pixiv.net/en/artworks/555", scale=1)
-        await c.wait("document.images[0] && document.images[0].complete && document.documentElement.lastElementChild.shadowRoot", 20)
+        # (the button is out of the page's reach, so a script on the site can't press it: the checks press it as the extension's own script does)
+        btn = f"{ROOTS}.map((r) => r.querySelector('button')).find(Boolean)"
+        await c.wait("document.images[0] && document.images[0].complete", 20)
+        await own(c).wait(btn, 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        btn = "[...document.querySelectorAll('div')].map((d) => d.shadowRoot).filter(Boolean).map((r) => r.querySelector('button')).find(Boolean)"
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        check(await c.js("[...document.querySelectorAll('*')].every((e) => !e.shadowRoot)"), "the Save button is closed to the page's own scripts (they can't press it)")
+        await own(c).js(f"{btn}.click()")
         note = await saved("555_p0.png")
         check(note is not None, "Pixiv: the save button saves the original (555_p0.png) into Downloads\\Model Librarian Gallery, with its note")
         if note:
@@ -203,7 +208,7 @@ async def run(check, downloads):
         check(any(h == "i.pximg.net" and "img-original" in p and r.startswith("https://www.pixiv.net/") for h, p, r in SEEN),
               "  Pixiv's original asked for with Pixiv as the referrer (the extension's header rule)")
         for _ in range(40):
-            label = await c.js(f"{btn}.textContent.trim() + ' | ' + {btn}.title")
+            label = await own(c).js(f"{btn}.textContent.trim() + ' | ' + {btn}.title")
             if "Saved" in label or "Didn't" in label:
                 break
             await asyncio.sleep(0.25)
@@ -212,7 +217,7 @@ async def run(check, downloads):
         # ---- a related work's thumbnail on the page is that work, not the page's
         await c.js("document.images[1].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
         await asyncio.sleep(0.3)
-        await c.js(f"{btn}.click()")
+        await own(c).js(f"{btn}.click()")
         note = await saved("556_p0.png") or await saved("556_p0.jpg", timeout=2)
         check(note is not None and note.get("artist") == "Ren", f"  a related work's thumbnail saves that work, by its artist ({note and note.get('artist')})")
 
@@ -234,8 +239,8 @@ async def run(check, downloads):
         ws, c = await M.tab("https://x.com/inkling_jp/status/1712345678901234567", scale=1)
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
         note = await saved("inkling_jp-1712345678901234567-20240405_101112-img1.jpg")
         quoted = [x for x in os.listdir(folder) if "GQuoted" in x or "img2" in x]
         check(note is not None and "name=orig" in note.get("src", "") and note.get("artist") == "inkling_jp" and note.get("tags") == ["ink", "harbour"],
@@ -247,8 +252,8 @@ async def run(check, downloads):
         ws, c = await M.tab("https://danbooru.donmai.us/posts/777", scale=1)
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
         note = await saved("__hatsune_miku_drawn_by_mika_art__0123456789abcdef0123456789abcdef.png")
         check(note is not None and note.get("artist") == "mika art" and "1girl" in (note.get("tags") or []),
               "Danbooru: the original, under a name with its artist, the tags")
@@ -258,8 +263,8 @@ async def run(check, downloads):
         ws, c = await M.tab("https://pawchive.pw/patreon/user/9/post/33", scale=1)
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
         note = await saved("lanterns.png")
         check(note is not None and note.get("artist") == "Sic" and note.get("title") == "Lanterns" and note.get("description") == "For the festival"
               and note.get("src", "").startswith("https://n2.pawchive.pw/data/") and note.get("tags") == ["festival"],
@@ -270,8 +275,8 @@ async def run(check, downloads):
         ws, c = await M.tab("https://www.deviantart.com/someartist/art/Sunset-Study-987654321", scale=1)
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
         note = await saved(f"sunset_study_by_someartist_d{base36(987654321)}.png")
         check(note is not None and note.get("artist") == "someartist" and note.get("title") == "Sunset Study" and note.get("tags") == ["landscape", "sunset"]
               and note.get("src", "").startswith("https://images-wixmp-abc.wixmp.com/"),
@@ -283,8 +288,8 @@ async def run(check, downloads):
         await c.call("Page.navigate", url="https://gelbooru.com/index.php?page=post&s=view&id=55")
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
         note = await saved("__lumen_drawn_by_ren_ito__0123456789abcdef0123456789abcd12.png")
         check(note is not None and note.get("artist") == "ren ito" and note.get("tags") == ["lumen", "night"] and note.get("post") == "55",
               "Gelbooru: the original from its page, the artist tag, the tags")
@@ -301,18 +306,18 @@ async def run(check, downloads):
             await c.wait("document.images[0] && document.images[0].complete", 20)
             await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
             for _ in range(24):
-                there = await c.js(f"!!({btn} && !{btn}.hidden)")
+                there = await own(c).js(f"!!({btn} && !{btn}.hidden)")
                 if there:
                     break
                 await asyncio.sleep(0.25)
             check(there, f"{host}: the Save button is on the picture")
             if there:
                 for _ in range(24):
-                    if await c.js(f"{btn}.querySelector('img').complete"):
+                    if await own(c).js(f"{btn}.querySelector('img').complete"):
                         break
                     await asyncio.sleep(0.25)
-                check(await c.js(f"{btn}.querySelector('img').naturalWidth > 0"), "  with its icon (the page may load it)")
-                await c.js(f"{btn}.click()")
+                check(await own(c).js(f"{btn}.querySelector('img').naturalWidth > 0"), "  with its icon (the page may load it)")
+                await own(c).js(f"{btn}.click()")
                 note = await saved(name)
                 check(note is not None and all(note.get(k) == v for k, v in want.items()),
                       f"  the post is read: the original, its artist and tags, as {want['site']}'s, from the page it's on ({note and note.get('page')})")
@@ -322,13 +327,13 @@ async def run(check, downloads):
         ws, c = await M.tab("https://danbooru.donmai.us/posts/779", scale=1)
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
-        await c.wait(f"{btn} && !{btn}.hidden", 10)
-        await c.js(f"{btn}.click()")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
         note = await saved("sample-22222222222222222222222222222222.png")
         check(note is not None and not note.get("artist") and not note.get("tags") and note.get("page") == "https://danbooru.donmai.us/posts/779",
               "a post that can't be read: the picture is saved as the page shows it, with the page it's on")
         for _ in range(40):
-            label = await c.js(f"{btn}.textContent.trim() + ' | ' + {btn}.title")
+            label = await own(c).js(f"{btn}.textContent.trim() + ' | ' + {btn}.title")
             if "Saved" in label or "Didn't" in label:
                 break
             await asyncio.sleep(0.25)
@@ -382,6 +387,29 @@ async def run(check, downloads):
         # ---- the right-click menu is registered
         menu = await swc.js("new Promise((r) => chrome.contextMenus.update('ml-gallery', {}, () => r(!chrome.runtime.lastError)))")
         check(menu, "right-click: the Save to Model Librarian Gallery menu is there")
+
+        # ---- the extension updated while a page is open (the last check: the extension is loaded anew): its Save button
+        #      says to reload the page, where it used to stay on "Saving…"
+        ws, c = await M.tab("https://www.pixiv.net/en/artworks/555", scale=1)
+        await c.wait("document.images[0] && document.images[0].complete", 20)
+        await own(c).wait(btn, 20)
+        await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"self.__btn = {btn}; 1")  # (kept: after the update this script can't ask the browser for it any more)
+        try:
+            await asyncio.wait_for(swc.js("chrome.runtime.reload()"), 3)
+        except Exception:  # noqa: BLE001 (the worker is gone before it answers)
+            pass
+        await asyncio.sleep(3)
+        await own(c).js("self.__btn.click()")
+        label = ""
+        for _ in range(24):
+            label = await own(c).js("self.__btn.textContent.trim() + ' | ' + self.__btn.title")
+            if not label.startswith("Saving"):
+                break
+            await asyncio.sleep(0.25)
+        check(label.startswith("Reload the page |") and "was updated" in label, f"the extension updated while the page is open: the Save button says to reload the page ({label!r})")
+        await ws.close()
         await swws.close()
         await pws.close()
     finally:

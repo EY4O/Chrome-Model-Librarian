@@ -47,7 +47,8 @@
 
   // ---------------------------------------------------------------- the panel
   const box = document.createElement("div");
-  const root = box.attachShadow({ mode: "open" });
+  // closed: the page's own scripts can't reach into the panel, so they can't read it or press its buttons
+  const root = box.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
     :host { all: initial; }
     .panel { position: fixed; z-index: 2147483001; top: 12px; right: 12px; bottom: 12px; width: 380px; max-width: calc(100vw - 24px); display: flex; flex-direction: column;

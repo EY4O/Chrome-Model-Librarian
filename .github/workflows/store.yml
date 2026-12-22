@@ -1,6 +1,8 @@
 name: Chrome Web Store
 # A push to main that changes manifest.json's version uploads that version and submits it for
-# review. Run it by hand (Actions → Chrome Web Store → Run workflow) to submit the current one.
+# review, then tags the commit v<version>. Run it by hand (Actions → Chrome Web Store → Run
+# workflow) to submit the current one. Only the unit tests run here: the browser suites are run
+# before the push (python tools/check.py).
 # It signs in without a key, as Linemark's release service account (store/LISTING.md → Publishing from GitHub).
 on:
   push:
@@ -62,3 +64,21 @@ jobs:
           CWS_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: dnopofnpaeindcbbgfhfjkbnjmmjjkcc
+
+  # Marks which commit is on the store. Its own job, so the one that signs in to the store keeps read-only access here.
+  tag:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag the submitted version
+        run: |
+          tag="v$(jq -r .version manifest.json)"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag is there already"
+          else
+            git tag "$tag"
+            git push origin "$tag"
+          fi
