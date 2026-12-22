@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeBase, isLoopback, originPattern, candidates, newer, api, detect, howToGet, ML_PAGE, MIN_ML } from "../lib/comfy.js";
+import { normalizeBase, isLoopback, originPattern, candidates, newer, api, detect, howToGet, said, ML_PAGE, MIN_ML } from "../lib/comfy.js";
 
 const res = (status, body) => ({ status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) });
 
@@ -33,6 +33,25 @@ test("api: JSON back, errors carry Model Librarian's message and the status", as
   await assert.rejects(api("http://x", "/ext/hello", {}, async () => { throw new TypeError("Failed to fetch"); }), (e) => e.status === 0);
   // 403 with no ComfyUI tab to run it in (no chrome.* in Node): says what to do
   await assert.rejects(api("http://127.0.0.1:8188", "/ext/hello", {}, async () => res(403, "")), (e) => e.status === 403 && /--enable-cors-header/.test(e.message));
+});
+
+test("api: a 403 that says why (Model Librarian's own refusal) is shown in its words; one that doesn't is ComfyUI's", async () => {
+  // (Model Librarian 1.30.7's own words for an address it doesn't know: all of it is shown, the remedy is at its end)
+  const why = "Model Librarian doesn't know the address comfy.example.com:8211 for this ComfyUI, so it didn't answer. Open ComfyUI by its IP address (for example http://127.0.0.1:8188) "
+    + "and add this name in Model Librarian's Settings, under Other addresses for this ComfyUI, or open ComfyUI over https. ComfyUI's log says how to add the name without the panel.";
+  await assert.rejects(api("http://comfy.example.com:8211", "/ext/hello", {}, async () => res(403, { error: why })), (e) => e.status === 403 && e.message === why);
+  const found = await detect("http://comfy.example.com:8211", async () => res(403, { error: why }));
+  assert.deepEqual([found.ok, found.error], [false, why], "and the popup is told it");
+  // no reason given, or not one to show: the line about ComfyUI's own check, as before
+  for (const body of ["", "403: Forbidden", "<html><body>Forbidden</body></html>", "null", "[]", '"text"', { error: { deep: 1 } }, { error: "" }, { error: 7 }, { message: "no" }]) {
+    await assert.rejects(api("http://127.0.0.1:8188", "/ext/hello", {}, async () => res(403, body)), (e) => e.status === 403 && /--enable-cors-header/.test(e.message), JSON.stringify(body));
+  }
+  // it comes from another program: one line of plain text, not a page of it
+  assert.equal(said(JSON.stringify({ error: "  two\r\n\tlines\u0000 and\u2028 a \u009b[31mcode  " })), "two lines and a [31mcode");
+  assert.equal(said(JSON.stringify({ error: "x".repeat(5000) })).length, 500);
+  assert.equal(said("not JSON"), "");
+  await assert.rejects(api("http://x", "/ext/download", { method: "POST", body: {} }, async () => res(409, { error: `no${"\n".repeat(3)}thanks` })), (e) => e.status === 409 && e.message === "no thanks");
+  await assert.rejects(api("http://x", "/ext/download", { method: "POST", body: {} }, async () => res(500, { error: ["a"] })), (e) => e.status === 500 && e.message === "ComfyUI answered 500");
 });
 
 test("api: every POST carries JSON, also one with nothing to say (Cancel, Retry)", async () => {

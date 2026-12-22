@@ -82,7 +82,8 @@
 
   const s = { page: null, key: null, open: false, info: null, error: null, versionId: null, queue: [], conn: { ok: false }, needs: {},
     recipe: null, imageUrl: null, saved: false, prompto: null, withNeeds: true, later: [], collect: null,
-    links: {} };  // version id -> {phase: reading | pick | linking | done | error, list, text}: Link to a character, kept across redraws
+    links: {},  // version id -> {phase: reading | pick | linking | done | error, list, text}: Link to a character, kept across redraws
+    pictures: {} };  // an image's address -> {phase: saving | done | error, text}: Save picture for the Gallery, kept across redraws
 
   const page = () => civitaiPage(location.href);
 
@@ -137,9 +138,46 @@
       right);
   }
 
+  // The picture itself for Model Librarian Gallery: the file as it was uploaded goes into the Gallery's New downloads,
+  // with its page, who posted it and its generation data (CivitAI's is written into a file that has none of its own).
+  const PICTURE_SAID = {
+    file: "It's in the Gallery's New downloads, with the generation data the file came with.",
+    written: "It's in the Gallery's New downloads. The file had no generation data: CivitAI's was written into it.",
+    unwritten: "It's in the Gallery's New downloads, without generation data: CivitAI lists some, but this kind of file can't be given it.",
+    none: "It's in the Gallery's New downloads. Neither the file nor CivitAI has generation data for it.",
+  };
+  const imageNow = () => { const u = s.imageUrl || (s.page && s.page.url) || ""; return /\/images\/\d+$/.test(u) ? u : null; };  // (not a post's list of images)
+  function shownPicture() {  // the image's page's own picture, for an image CivitAI's API doesn't show: the biggest of CivitAI's there
+    const pics = [...document.images].filter((i) => /^https:\/\/image\.civitai\.com\//.test(i.currentSrc || i.src))
+      .sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
+    return pics.length ? pics[0].currentSrc || pics[0].src : null;
+  }
+  async function savePicture(url) {
+    const set = (v) => { s.pictures[url] = v; render(); };
+    set({ phase: "saving" });
+    const r = await send({ type: "galleryImage", url, page: location.href, shown: s.page && s.page.kind === "image" && url === s.page.url ? shownPicture() : null });
+    if (r && r.ok) set({ phase: "done", text: (PICTURE_SAID[r.gen] || PICTURE_SAID.none) + (r.bare ? " The note beside it couldn't be written, so the Gallery won't know its page or who posted it." : "") });
+    else set({ phase: "error", text: (r && r.error) || "Couldn't save it" });
+  }
+  function pictureButton() {
+    const url = imageNow();
+    if (!url) return null;
+    const st = s.pictures[url] || {};
+    return h("button", { class: "dl ghost", "data-act": "picture", disabled: st.phase === "saving" || st.phase === "done",
+      title: "The picture's own file, with its generation data, into Downloads\\Model Librarian Gallery", onclick: () => savePicture(url) },
+      st.phase === "saving" ? "Saving the picture…" : st.phase === "done" ? "✓ Picture saved for the Gallery" : "Save picture for the Gallery");
+  }
+  function pictureSaid(body) {
+    const st = s.pictures[imageNow()] || {};
+    if (st.text) body.append(h("div", { class: st.phase === "error" ? "err" : "dim", "data-said": "picture" }, st.text));
+  }
+
   function recipeBody(body) {
-    if (s.error && !s.recipe) return body.append(h("div", { class: "err" }, s.error),
-      s.page.kind === "post" && s.imageUrl !== s.page.url ? h("button", { class: "dl ghost", onclick: () => loadRecipe(s.page.url) }, "Back to the post's images") : null);
+    if (s.error && !s.recipe) {
+      body.append(h("div", { class: "err" }, s.error), h("div", { class: "acts" }, pictureButton(),
+        s.page.kind === "post" && s.imageUrl !== s.page.url ? h("button", { class: "dl ghost", onclick: () => loadRecipe(s.page.url) }, "Back to the post's images") : null));
+      return pictureSaid(body);
+    }
     if (!s.recipe && s.conn.ok) return body.append(h("div", { class: "dim" }, "Reading the image's generation data…"));
     if (!s.recipe) return galleryBody(body);
     const r = s.recipe;
@@ -170,22 +208,25 @@
         if (x && x.error) s.error = x.error; else s.sentPrompto = true;
         render();
       } }, s.sentPrompto ? "✓ Sent to Prompto" : "Send to Prompto") : null,
+      pictureButton(),
       s.page.kind === "post" ? h("button", { class: "dl ghost", onclick: () => loadRecipe(s.page.url) }, "Other images") : null));
+    pictureSaid(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
     if (!s.conn.ok) body.append(h("div", { class: "dim" }, "Downloads wait in the extension and start when ComfyUI is running."));
   }
 
-  // ComfyUI isn't running: Model Librarian reads the image when it is, or Model Librarian Gallery saves its recipe
-  // (into the same Recipes) from a note left in Downloads
+  // ComfyUI isn't running: Model Librarian reads the image when it is. Model Librarian Gallery can take it meanwhile:
+  // the picture itself, or its recipe (into the same Recipes) from a note left in Downloads
   function galleryBody(body) {
     const off = (s.conn.error || "ComfyUI isn't running") + ". Model Librarian reads the image once it answers";
-    if (s.page.kind !== "image") return body.append(h("div", { class: "dim" }, `${off}, or open one of the post's images to save its recipe for Model Librarian Gallery.`));
-    body.append(h("div", { class: "dim" }, `${off}, or Model Librarian Gallery can save its recipe now (with Recipes on in its Settings).`),
-      h("div", { class: "acts" }, h("button", { class: "dl ghost", disabled: s.leftForGallery === s.page.url, onclick: async () => {
+    if (s.page.kind !== "image") return void body.append(h("div", { class: "dim" }, `${off}, or open one of the post's images to save it or its recipe for Model Librarian Gallery.`));
+    body.append(h("div", { class: "dim" }, `${off}. Model Librarian Gallery can take it now: the picture with its generation data, or only its recipe (with Recipes on in the Gallery's Settings).`),
+      h("div", { class: "acts" }, pictureButton(), h("button", { class: "dl ghost", "data-act": "recipe", disabled: s.leftForGallery === s.page.url, onclick: async () => {
         const x = await send({ type: "galleryRecipe", url: s.page.url, page: location.href });
         if (x && x.error) s.galleryError = x.error; else { s.galleryError = null; s.leftForGallery = s.page.url; }
         render();
-      } }, s.leftForGallery === s.page.url ? "✓ Saved for the Gallery" : "Save for the Gallery")));
+      } }, s.leftForGallery === s.page.url ? "✓ Recipe saved for the Gallery" : "Save recipe for the Gallery")));
+    pictureSaid(body);
     if (s.galleryError) body.append(h("div", { class: "err" }, s.galleryError));
   }
 

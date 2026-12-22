@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RECIPE_NOTE, civitaiImage, extOf, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, safeName, saveStatus } from "../lib/gallery.js";
+import { RECIPE_NOTE, civitaiImage, civitaiItem, civitaiPicture, extOf, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, safeName, saveStatus, withExt } from "../lib/gallery.js";
 
 test("names Windows takes", () => {
   assert.equal(safeName('a: "b" <c>?.PNG'), "a b c.png");
@@ -85,4 +85,48 @@ test("how a Save from this page stands: under way, done, and stopped part-way", 
   // the browser stopped the extension in the middle: not left as "Saving…" for ever
   assert.match(saveStatus({ total: 12, at: 4, saved: 4, failed: 0, done: true, stopped: true }), /^Saved 4 of 12, then the browser stopped the extension: save the rest again\./);
   assert.equal(saveStatus({ total: 12, at: 0, saved: 0, failed: 0, done: true, stopped: true }), "The browser stopped the extension before anything was saved: try again.");
+});
+
+test("a CivitAI picture: the file as it was uploaded, whichever size the page shows", () => {
+  const KEY = "xG1nkqKTMzGDvpLrqFT7WA", ID = "db5208dd-da08-40c7-8ed4-bd67508740ac";
+  const original = `https://image.civitai.com/${KEY}/${ID}/original=true/${ID}.jpeg`;
+  for (const cut of ["width=450", "anim=false,width=450,optimized=true", "original=true,quality=90", "original=true"]) {
+    assert.deepEqual(civitaiPicture(`https://image.civitai.com/${KEY}/${ID}/${cut}/${ID}.jpeg`), { id: ID, original }, cut);
+    assert.equal(fullSize(`https://image.civitai.com/${KEY}/${ID}/${cut}/${ID}.jpeg?x=1`), original);
+  }
+  assert.deepEqual(civitaiPicture(`https://image.civitai.com/${KEY}/${ID.toUpperCase()}/${ID}.jpeg`), { id: ID, original: `https://image.civitai.com/${KEY}/${ID.toUpperCase()}/original=true/${ID}.jpeg` },
+    "with no size in it; which picture it is doesn't depend on the case");
+  for (const not of ["https://image.civitai.com/", `https://image.civitai.com/${KEY}/${ID}`, `http://image.civitai.com/${KEY}/${ID}/width=450/a.jpeg`, `https://image.civitai.com.evil.example/${KEY}/${ID}/width=450/a.jpeg`,
+    `https://evil.example/image.civitai.com/${KEY}/${ID}/width=450/a.jpeg`, `https://image.civitai.com/${KEY}/${ID}/a/b/c.jpeg`, `https://civitai.com/images/5`, "", null]) {
+    assert.equal(civitaiPicture(not), null, String(not));
+  }
+  assert.equal(fullSize("https://civitai.com/images/5"), "https://civitai.com/images/5");
+  // the name follows what the file turned out to be (CivitAI's addresses say .jpeg for every one)
+  assert.equal(withExt("civitai_5.jpg", ".png"), "civitai_5.png");
+  assert.equal(withExt("a.b.jpeg", ".webp"), "a.b.webp");
+  assert.equal(withExt("civitai_5.jpg", ""), "civitai_5.jpg");
+  assert.equal(withExt("picture", ".png"), "picture.png");
+});
+
+test("a CivitAI image as a picture to save: its file, its page, its number, who posted it", () => {
+  const url = "https://image.civitai.com/key/abc-1/width=832/abc-1.jpeg";
+  const it = civitaiItem({ id: 2001, url, username: "lantern_maker", type: "image", meta: { prompt: "x" } }, "https://civitai.red/images/2001?from=feed");
+  assert.deepEqual(it, { src: "https://image.civitai.com/key/abc-1/original=true/abc-1.jpeg", page: "https://civitai.red/images/2001", site: "civitai", post: "2001",
+    artist: "lantern_maker", artist_url: "https://civitai.red/user/lantern_maker", video: false });
+  assert.equal(fileNameFor(it), "civitai_2001.jpeg", "named by the site and the image's number (the extension then follows the file)");
+  const note = noteFor(it);
+  assert.deepEqual([note.site, note.post, note.artist, note.artist_url, note.page, note.video], ["civitai", "2001", "lantern_maker", "https://civitai.red/user/lantern_maker", "https://civitai.red/images/2001", undefined]);
+  assert.equal(noteFor({ ...it, parameters: "a prompt" }).parameters, undefined, "(the generation data goes into the file, not the note)");
+  assert.equal(civitaiItem({ id: 7, url, type: "video" }, "https://civitai.com/images/7").video, true);
+  // a name that isn't one, or no name: no artist, and no address made from it
+  for (const username of [undefined, null, 7, "", "a b", "a/b", "x".repeat(61), "a?b"]) {
+    const x = civitaiItem({ id: 1, url, username }, "https://civitai.com/images/1");
+    assert.deepEqual([x.artist, x.artist_url], [undefined, undefined], String(username));
+  }
+  assert.equal(civitaiItem({ id: 1, url, username: "名前" }, "https://civitai.com/images/1").artist_url, "https://civitai.com/user/%E5%90%8D%E5%89%8D");
+  // not a picture of CivitAI's, not an image's page, no number: nothing to save
+  for (const [item, page] of [[{ id: 1, url: "https://evil.example/x.png" }, "https://civitai.com/images/1"], [{ id: 1, url }, "https://civitai.com/models/1"],
+    [{ id: 1, url }, "https://evil.example/images/1"], [{ id: "1/2", url }, "https://civitai.com/images/1"], [{ url }, "https://civitai.com/images/1"], [null, "https://civitai.com/images/1"]]) {
+    assert.equal(civitaiItem(item, page), null, JSON.stringify(item));
+  }
 });

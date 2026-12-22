@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeModel, fileLabel, fetchModel, fmtSize } from "../lib/civitai.js";
+import { normalizeModel, fileLabel, fetchImage, fetchModel, fmtSize } from "../lib/civitai.js";
 
 const MODEL = {
   id: 1, name: "Aurora", type: "Checkpoint", creator: { username: "maker" },
@@ -68,4 +68,35 @@ test("paid and early access are named before the click", async () => {
   assert.equal(accessNote({ paidAccess: { endsAt: "2026-01-01T00:00:00Z" } }, now), null);
   assert.match(accessNote({ earlyAccessEndsAt: "2026-11-01T00:00:00Z" }, now), /^Early access/);
   assert.equal(accessNote({}, now), null);
+});
+
+test("an image as CivitAI's API gives it: asked by its number, without cookies, on the page's own host first", async () => {
+  const asked = [];
+  const api = (answers) => async (url, o) => {
+    asked.push([url, o && o.credentials]);
+    const a = answers(new URL(url));
+    return { ok: a !== 503, status: a === 503 ? 503 : 200, json: async () => a };
+  };
+  const item = { id: 2001, url: "https://image.civitai.com/key/abc/original=true/abc.jpeg", meta: { prompt: "x" } };
+  assert.equal(await fetchImage("civitai.com", 2001, api(() => ({ items: [item] }))), item);
+  assert.deepEqual(asked, [["https://civitai.com/api/v1/images?imageId=2001&withMeta=true", "omit"]]);
+  // one the API only gives when higher content levels are asked for
+  asked.length = 0;
+  assert.equal(await fetchImage("civitai.com", "2001", api((u) => ({ items: u.searchParams.get("nsfw") === "X" ? [item] : [] }))), item);
+  assert.deepEqual(asked.map(([u]) => u.split("withMeta=true")[1]), ["", "&nsfw=X"]);
+  // not shown at all: null, not an error; an answer about another image isn't taken for this one
+  assert.equal(await fetchImage("civitai.com", 2001, api(() => ({ items: [] }))), null);
+  assert.equal(await fetchImage("civitai.com", 2001, api(() => ({ items: [{ ...item, id: 9 }] }))), null);
+  assert.equal(await fetchImage("civitai.com", 2001, api(() => ({ error: "x" }))), null);
+  await assert.rejects(fetchImage("civitai.com", 2001, api(() => 503)), /CivitAI answered 503/);
+  // civitai.red's own API first, civitai.com when it doesn't answer or doesn't show it
+  asked.length = 0;
+  assert.equal(await fetchImage("civitai.red", 2001, api((u) => (u.hostname === "civitai.red" ? 503 : { items: [item] }))), item);
+  assert.deepEqual(asked.map(([u]) => new URL(u).hostname), ["civitai.red", "civitai.com"]);
+  // only a CivitAI host and an image's number are ever asked
+  asked.length = 0;
+  for (const [host, id] of [["example.com", 1], ["civitai.com.example.com", 1], ["civitai.com", "1&x=1"], ["civitai.com", "1/../2"], ["", 1], ["civitai.com", null]]) {
+    await assert.rejects(fetchImage(host, id, api(() => ({ items: [item] }))), /Not a CivitAI image/, `${host} ${id}`);
+  }
+  assert.deepEqual(asked, [], "nothing was fetched");
 });

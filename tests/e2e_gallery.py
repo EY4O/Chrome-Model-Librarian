@@ -40,10 +40,11 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import ROOTS, close_pages, own, worker  # noqa: E402
+from e2e_util import ROOTS, Own, R, close_pages, open_panel, own, worker  # noqa: E402
 
 HOSTS = ["www.pixiv.net", "i.pximg.net", "x.com", "pbs.twimg.com", "danbooru.donmai.us", "pawchive.pw", "n2.pawchive.pw", "img.pawchive.pw",
-         "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net"]
+         "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net",
+         "civitai.com", "image.civitai.com", "blobs-b2.civitai.com"]
 SEEN = []  # (host, path, referer) of every request
 
 
@@ -61,6 +62,63 @@ def png(color, size=(640, 900)) -> bytes:
     return out.getvalue()
 
 
+# ---- CivitAI: image pages, its API's answer for each, and its picture server (which sends a picture's original on to a
+# file store, and lets any site read both: as the real ones do)
+def picture(kind, color, **how) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (640, 900), color).save(out, kind, **how)
+    return out.getvalue()
+
+
+CIV_OWN = "a harbour at dusk\nNegative prompt: blurry\nSteps: 30, Sampler: Euler a, CFG scale: 7, Seed: 77, Size: 640x900, Model: harbour_xl"
+_own = Image.Exif()
+_own.get_ifd(0x8769)[0x9286] = b"UNICODE\0" + CIV_OWN.encode("utf-16-be")
+CIV_KEY = "xKeyOfCivitai"
+CIV_META = {"prompt": "a paper lantern, 夜", "negativePrompt": "blurry", "steps": 28, "sampler": "DPM++ 2M Karras", "cfgScale": 6.5, "seed": 1234567890, "Size": "640x900",
+            "Model": "aurora_v3", "Model hash": "67ab2fd8ec", "civitaiResources": [{"type": "checkpoint", "modelVersionId": 691639, "modelVersionName": "Dev"}]}
+CIV_TEXT = ("a paper lantern, 夜\nNegative prompt: blurry\nSteps: 28, Sampler: DPM++ 2M Karras, CFG scale: 6.5, Seed: 1234567890, Size: 640x900, Model hash: 67ab2fd8ec, Model: aurora_v3, "
+            'Civitai resources: [{"type":"checkpoint","modelVersionId":691639,"modelVersionName":"Dev"}]')
+CIV = {  # an image's number -> the picture's name on the picture server, the file as it was uploaded, and whether the API shows the image
+    "2001": ("c0000000-0000-4000-8000-000000002001", picture("PNG", (200, 120, 60)), "image/png", True),                  # no generation data of its own: CivitAI lists some
+    "2002": ("c0000000-0000-4000-8000-000000002002", picture("JPEG", (60, 120, 200), exif=_own), "image/jpeg", True),     # came with its own
+    "2003": ("c0000000-0000-4000-8000-000000002003", picture("JPEG", (90, 160, 90)), "image/jpeg", False),                # the API doesn't show it
+    "2004": ("c0000000-0000-4000-8000-000000002004", picture("WEBP", (160, 90, 160), lossless=True), "image/webp", True), # a kind of file nothing is written into
+    "2005": ("c0000000-0000-4000-8000-000000002005", picture("JPEG", (220, 200, 80)), "image/jpeg", True),                # saved from the page, not from the panel
+}
+CIV_OTHER = ("c0000000-0000-4000-8000-000000009999", picture("PNG", (30, 30, 30)), "image/png")  # another picture shown on an image's page
+CIV_ASKED = []  # (the query, the cookies sent) of each question to CivitAI's API; (path, cookies) of each picture asked for
+OPEN_TO_ALL = {"Access-Control-Allow-Origin": "*"}
+
+
+def civitai(host, request):
+    path = request.path
+    if host == "civitai.com" and path.startswith("/images/") and path[8:] in CIV:
+        name = CIV[path[8:]][0]
+        return web.Response(text=f"<!doctype html><html><head><meta charset='utf-8'><title>Image posted by lantern_maker</title></head><body style='margin:0;background:#111'>"
+                            f"<img src='https://image.civitai.com/{CIV_KEY}/{name}/width=450/{name}.jpeg' width=450 height=633>"
+                            f"<img src='https://image.civitai.com/{CIV_KEY}/{CIV_OTHER[0]}/width=320/{CIV_OTHER[0]}.jpeg' width=320 height=450></body></html>",
+                            content_type="text/html", headers={"Set-Cookie": "civitai-session=1; Path=/; Secure; SameSite=None"})
+    if host == "civitai.com" and path == "/api/v1/images":
+        n = request.query.get("imageId", "")
+        CIV_ASKED.append((dict(request.query), request.headers.get("Cookie", "")))
+        shown = n in CIV and CIV[n][3]
+        return web.json_response({"items": [{"id": int(n), "url": f"https://image.civitai.com/{CIV_KEY}/{CIV[n][0]}/original=true/{CIV[n][0]}.jpeg", "type": "image", "username": "lantern_maker",
+                                             "postId": 9, "meta": None if n == "2002" else CIV_META}] if shown else [], "metadata": {}})
+    if host == "image.civitai.com":
+        parts = path.strip("/").split("/")  # key / picture / how it's cut down / name
+        files = {v[0]: v for v in list(CIV.values()) + [CIV_OTHER]}
+        if len(parts) == 4 and parts[0] == CIV_KEY and parts[1] in files:
+            CIV_ASKED.append((path, request.headers.get("Cookie", "")))
+            if parts[2] == "original=true":  # (the file as it was uploaded is kept elsewhere)
+                return web.Response(status=301, headers={**OPEN_TO_ALL, "Location": f"https://blobs-b2.civitai.com/file/blobs/{parts[1]}"})
+            return web.Response(body=png((70, 70, 70), (450, 633)), content_type="image/png", headers=OPEN_TO_ALL)
+    if host == "blobs-b2.civitai.com" and path.startswith("/file/blobs/"):
+        f = {v[0]: v for v in list(CIV.values()) + [CIV_OTHER]}.get(path[12:])
+        if f:
+            return web.Response(body=f[1], content_type=f[2], headers=OPEN_TO_ALL)
+    return web.Response(status=404, text="not staged")
+
+
 def html(title, body):
     return web.Response(text=f"<!doctype html><html><head><meta charset='utf-8'><title>{title}</title></head><body style='margin:0;background:#111'>{body}</body></html>",
                         content_type="text/html")
@@ -70,6 +128,8 @@ async def sites(request: web.Request):
     host, path = request.host.split(":")[0], request.path
     SEEN.append((host, path, request.headers.get("Referer", "")))
     img = lambda c: web.Response(body=png(c), content_type="image/png")  # noqa: E731
+    if host.endswith("civitai.com"):
+        return civitai(host, request)
     if host == "www.pixiv.net":
         if path == "/en/artworks/555":
             return html("Harbour", "<img src='https://i.pximg.net/c/600x1200_90/img-master/img/2024/01/01/00/00/00/555_p0_master1200.jpg' width=600 height=800>"
@@ -400,6 +460,107 @@ async def run(check, downloads):
             check(msg == "Saved 3. They're in the Gallery's New downloads.", f"  the popup, opened again, says it too ({msg!r})")
             await asyncio.sleep(0.5)
             check(await swc.js("chrome.storage.local.get({ gsave: null }).then((s) => s.gsave)") is None, "  once")
+        await ws.close()
+
+        # ---- CivitAI: the picture itself, from the panel on an image's page. ComfyUI isn't running here, which is when the
+        #      Gallery's way matters most; the file as it was uploaded is saved, named by what it is, with its note
+        civ = lambda n: os.path.join(folder, n)  # noqa: E731
+        pbtn, said = f"{R}.querySelector('button[data-act=picture]')", f"({R}.querySelector('[data-said=picture]') || {{}}).textContent || ''"
+
+        async def from_panel(number):
+            ws, c = await M.tab(f"https://civitai.com/images/{number}", scale=1)
+            x = Own(c)
+            await c.wait("document.images.length === 2 && [...document.images].every((i) => i.complete)", 20)
+            await open_panel(x, pbtn)
+            return ws, x
+
+        ws, x = await from_panel("2001")
+        both = await x.js(f"[...{R}.querySelectorAll('.acts button')].map((b) => b.textContent)")
+        await x.press(pbtn)
+        note = await saved("civitai_2001.png")
+        check(both == ["Save picture for the Gallery", "Save recipe for the Gallery"] and note is not None,
+              f"CivitAI: Save picture for the Gallery, on an image's page, saves the file as it was uploaded, named by what it is (a PNG, whatever its address says) ({both})")
+        if note:
+            check([note.get(k) for k in ("site", "post", "artist", "artist_url", "page", "title")]
+                  == ["civitai", "2001", "lantern_maker", "https://civitai.com/user/lantern_maker", "https://civitai.com/images/2001", None]
+                  and note.get("src") == f"https://image.civitai.com/{CIV_KEY}/{CIV['2001'][0]}/original=true/{CIV['2001'][0]}.jpeg",
+                  f"  the note: CivitAI, the image's number, who posted it, its page ({note.get('site')}, {note.get('post')}, {note.get('artist')})")
+            with Image.open(civ("civitai_2001.png")) as im:
+                im.load()
+                written, size = im.text.get("parameters"), im.size
+            with open(civ("civitai_2001.png"), "rb") as f:
+                data = f.read()
+            check(written == CIV_TEXT and size == (640, 900) and len(data) > len(CIV["2001"][1]) and data[:33] == CIV["2001"][1][:33] and data.endswith(CIV["2001"][1][33:]),
+                  f"  the file had no generation data: CivitAI's is written into it as its parameters, and nothing else in it is changed ({(written or '')[:40]!r}…)")
+        for _ in range(20):
+            told = await x.js(said)
+            if told:
+                break
+            await asyncio.sleep(0.25)
+        check("CivitAI's was written into it" in told and await x.js(f"{pbtn}.disabled && {pbtn}.textContent") == "✓ Picture saved for the Gallery", f"  and the panel says so ({told!r})")
+        check(len(CIV_ASKED) >= 3 and all(not cookies for _, cookies in CIV_ASKED) and any(isinstance(q, dict) and q.get("imageId") == "2001" for q, _ in CIV_ASKED),
+              f"  CivitAI's API and its picture server are asked without cookies ({len(CIV_ASKED)} requests)")
+        # the recipe for the Gallery is still there beside it
+        await x.press(f"{R}.querySelector('button[data-act=recipe]')")
+        left = []
+        for _ in range(40):
+            left = [n for n in os.listdir(folder) if re.match(r"^civitai-2001 \d+\.mlrecipe\.json$", n)]
+            if left:
+                break
+            await asyncio.sleep(0.25)
+        check(len(left) == 1 and await x.js(f"{R}.querySelector('button[data-act=recipe]').textContent") == "✓ Recipe saved for the Gallery",
+              f"  Save recipe for the Gallery still leaves the image's recipe note ({left})")
+        refused = [await x.js("chrome.runtime.sendMessage(%s).then((r) => (r && r.error) || 'answered')" % m) for m in (
+            "{ type: 'galleryImage', url: 'https://example.com/images/5', shown: 'https://example.com/x.png' }", "{ type: 'galleryImage', url: 'https://civitai.com/models/5' }",
+            "{ type: 'gallerySave', items: [{ src: 'https://image.civitai.com/a/b/width=450/c.jpeg' }] }")]
+        check(refused == ["Only a CivitAI image can be saved from here"] * 2 + ["not from this page"], f"  CivitAI's script saves a CivitAI image by its page, and nothing else ({refused})")
+        await ws.close()
+
+        async def told_after(x, number, name):
+            await x.press(pbtn)
+            note = await saved(name)
+            told = ""
+            for _ in range(20):
+                told = await x.js(said)
+                if told:
+                    break
+                await asyncio.sleep(0.25)
+            data = b""
+            if note:
+                with open(civ(name), "rb") as f:
+                    data = f.read()
+            return note, told, data == CIV[number][1]
+
+        ws, x = await from_panel("2002")
+        note, told, same = await told_after(x, "2002", "civitai_2002.jpg")
+        check(note is not None and same and "the generation data the file came with" in told, f"  a file that came with its generation data is saved as it is, byte for byte ({told!r})")
+        await ws.close()
+        ws, x = await from_panel("2004")
+        note, told, same = await told_after(x, "2004", "civitai_2004.webp")
+        check(note is not None and same and "this kind of file can't be given it" in told, f"  a kind of file nothing is written into is saved as it is, and the panel says its data isn't in it ({told!r})")
+        await ws.close()
+        ws, x = await from_panel("2003")
+        note, told, same = await told_after(x, "2003", "civitai_2003.jpg")
+        check(note is not None and same and [note.get(k) for k in ("site", "post", "page", "artist")] == ["civitai", "2003", "https://civitai.com/images/2003", None]
+              and "Neither the file nor CivitAI has generation data" in told,
+              f"  an image CivitAI's API doesn't show: the picture the page shows, as it was uploaded, with its page and number ({told!r})")
+        await ws.close()
+
+        # ---- the same from the right-click menu or Save from this page, on an image's page: the page's own image gets all
+        #      of that; another picture shown there is a picture of that page, like anywhere else
+        ws, c = await M.tab("https://civitai.com/images/2005", scale=1)
+        await c.wait("document.images.length === 2 && [...document.images].every((i) => i.complete)", 20)
+        shown = await c.js("[...document.images].map((i) => ({ src: i.src, page: location.href, title: document.title }))")
+        s = await pop.js(f"chrome.runtime.sendMessage({{ type: 'gallerySave', items: {json.dumps(shown)} }})")
+        note, other = await saved("civitai_2005.jpg"), await saved(f"{CIV_OTHER[0]}.png", timeout=10)
+        written = ""
+        if note:
+            with Image.open(civ("civitai_2005.jpg")) as im:
+                written = (im.getexif().get_ifd(0x8769).get(0x9286) or b"")[8:].decode("utf-16-be")
+        check(s.get("saved") == 2 and note is not None and written == CIV_TEXT and [note.get(k) for k in ("site", "post", "artist", "title")] == ["civitai", "2005", "lantern_maker", None],
+              f"CivitAI, saved from the page (right-click, Save from this page): the page's own image, full size, with its number, who posted it and its generation data ({written[:30]!r}…)")
+        check(other is not None and [other.get(k) for k in ("site", "post", "artist", "page", "title")] == [None, None, None, "https://civitai.com/images/2005", "Image posted by lantern_maker"],
+              f"  another picture shown on that page is saved full size as a picture of the page, not as that image ({other and other.get('page')})")
         await ws.close()
 
         # ---- the right-click menu is registered

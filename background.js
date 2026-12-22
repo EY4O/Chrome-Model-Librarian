@@ -4,9 +4,10 @@
 // and right after each click).
 import * as comfy from "./lib/comfy.js";
 import * as Q from "./lib/queue.js";
-import { fetchModel, normalizeModel } from "./lib/civitai.js";
+import { fetchImage, fetchModel, normalizeModel } from "./lib/civitai.js";
 import { assess, recommend, gpuName, needsTextEncoder, textEncoderOf } from "./lib/fit.js";
-import { FOLDER, NOTE, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus } from "./lib/gallery.js";
+import { FOLDER, NOTE, civitaiImage, civitaiItem, civitaiPicture, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus, withExt } from "./lib/gallery.js";
+import { parametersText } from "./lib/embed.js";
 import * as B from "./lib/booru.js";
 import { askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "./lib/asks.js";
 
@@ -341,16 +342,16 @@ function downloaded(id, timeout = 5 * 60 * 1000) {
 const REFERRED = /^https:\/\/i\.pximg\.net\//;
 let offscreen = null;  // the page being made (two saves at once wait for the same one)
 let closing = null;    // it being closed, when the last save is through (a save that starts meanwhile waits for that)
-async function hold(url) {
+async function hold(url, how = {}) {  // how: {read, parameters} for a picture that is read before it is handed on (offscreen.js)
   if (closing) await closing;
   if (!(await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] })).length) {
     offscreen ||= chrome.offscreen.createDocument({ url: "offscreen.html", reasons: ["BLOBS"], justification: "Hold a picture fetched with its site's referrer for the downloader" })
       .catch((e) => { if (!/single offscreen/i.test(e.message)) throw e; }).finally(() => { offscreen = null; });
     await offscreen;
   }
-  const r = await chrome.runtime.sendMessage({ target: "offscreen", type: "hold", url });
+  const r = await chrome.runtime.sendMessage({ target: "offscreen", type: "hold", url, ...how });
   if (!r || r.error) throw new Error(r && r.error ? `Couldn't get it: ${r.error}` : "Couldn't get it");
-  return r.url;
+  return r;
 }
 
 let quiet = 0;  // saves under way: the download bubble comes back when the last one ends
@@ -377,6 +378,47 @@ async function withCharacters(list) {
       it.characters = tags.slice(0, 12).map((t) => ({ tag: t, name: B.nameFromTag(t) }));  // (Danbooru didn't answer: its name, sorted later)
     }
   }
+}
+
+// A CivitAI picture saved from its own image page by the right-click menu or "Save from this page": who posted it, its
+// number and its generation data, as the panel's own button there gives them. Only the page's own image (another
+// picture shown on the page is saved as a picture of that page, like anywhere else). CivitAI's public API is asked,
+// without cookies, with the image's number.
+const CIVITAI_FILE = /^https:\/\/image\.civitai\.com\//;
+const quickly = (ms) => (u, o) => fetch(u, { ...o, signal: AbortSignal.timeout(ms) });
+async function withCivitai(list) {
+  const asked = new Map();
+  for (const it of list) {
+    const pic = civitaiPicture(it.src), page = civitaiImage(it.page);
+    if (!pic || !page || it.site === "civitai") continue;
+    if (!asked.has(page)) asked.set(page, fetchImage(new URL(page).hostname, page.split("/").pop(), quickly(8000)).catch(() => null));  // (never holding the save up)
+    const item = await asked.get(page);
+    const found = item && civitaiItem(item, page);
+    if (!found || found.video || civitaiPicture(found.src).id !== pic.id) continue;
+    const { video, ...known } = found;
+    Object.assign(it, known, { title: undefined, name: undefined, parameters: parametersText(item) });
+  }
+}
+
+// The panel's "Save picture for the Gallery" on a CivitAI image: the file as it was uploaded, with a note (its page, its
+// number, who posted it), and CivitAI's generation data written into a file that has none of its own. shown: the picture
+// as the image's page shows it, for an image CivitAI's API doesn't show.
+async function civitaiSave(msg, tabId) {
+  const page = civitaiImage(msg.url);
+  if (!page) return { error: "Only a CivitAI image can be saved from here" };
+  const id = page.split("/").pop();
+  const item = await fetchImage(new URL(page).hostname, id, quickly(15000)).catch(() => null);
+  let it = item ? civitaiItem(item, page) : null;
+  if (it && it.video) return { error: "This one is a video: videos can't be saved for the Gallery yet." };
+  if (it) it = { ...it, video: undefined, parameters: parametersText(item) };
+  else {
+    const shown = civitaiPicture(msg.shown);
+    if (!shown) return { error: "CivitAI's API doesn't show this image, so its file couldn't be found." };
+    it = { src: shown.original, page, site: "civitai", post: id };
+  }
+  const r = await gallerySave([it], tabId);
+  if (!r.saved) return { error: r.error || "Couldn't save it" };
+  return { ok: true, gen: (r.gen || [])[0] || "none", bare: !!r.bare, listed: !!item };
 }
 
 // after a save from a post: the characters in it you don't have yet, offered on the page (content/booru.js). Only the
@@ -432,18 +474,33 @@ async function gallerySave(items, tabId, track = false) {
 // each picture into Downloads\Model Librarian Gallery with its note beside it; step(at, saved, failed) before each after the first
 async function saveList(list, tabId, step = null) {
   await withCharacters(list);
+  await withCivitai(list);
   await setupRules();
   await hush(true);
   let saved = 0, bare = 0;  // (bare: saved without the note beside it)
-  const failed = [];
+  // gen: what became of each one's generation data, for a CivitAI picture ("file": it came with its own; "written":
+  // CivitAI's was written into it; "unwritten": CivitAI lists some, which this kind of file can't be given; "none")
+  const failed = [], gen = [];
   try {
     for (const [i, raw] of list.entries()) {
       if (i && step) await step(i, saved, failed.length);
       const it = { ...raw, src: fullSize(raw.src) };
+      gen.push(null);
       try {
-        const held = REFERRED.test(it.src) ? await hold(it.src) : null;  // (Pixiv: fetched with its referrer, then downloaded from here)
+        let held = null, name = fileNameFor(it, list.length > 1 && !it.name ? i : 0);
+        if (REFERRED.test(it.src)) held = (await hold(it.src)).url;  // (Pixiv: fetched with its referrer, then downloaded from here)
+        else if (CIVITAI_FILE.test(it.src)) {
+          // (CivitAI: read first. Its address says .jpeg whatever the file is, and a file with no generation data of
+          // its own is given CivitAI's. Its picture server lets any site read it: no permission is needed for that.)
+          let r = await hold(it.src, { read: true, parameters: it.parameters || "" });
+          if (r.video && raw.src !== it.src) { it.src = raw.src; r = await hold(raw.src, { read: true }); }  // (a video's still: the still, as the page shows it)
+          if (r.video) throw new Error("It's a video: videos can't be saved for the Gallery yet");
+          held = r.url;
+          name = withExt(name, r.ext);
+          gen[i] = r.had ? "file" : r.wrote ? "written" : it.parameters ? "unwritten" : "none";
+        }
         const release = () => { if (held) chrome.runtime.sendMessage({ target: "offscreen", type: "release", url: held }).catch(() => {}); };
-        const id = await chrome.downloads.download({ url: held || it.src, filename: `${FOLDER}/${fileNameFor(it, list.length > 1 && !it.name ? i : 0)}`,
+        const id = await chrome.downloads.download({ url: held || it.src, filename: `${FOLDER}/${name}`,
           conflictAction: "uniquify", saveAs: false }).catch((e) => { release(); throw e; });
         const d = await downloaded(id).finally(release);
         const base = d.filename.split(/[\\/]/).pop();
@@ -464,7 +521,7 @@ async function saveList(list, tabId, step = null) {
     await hush(false);
   }
   if (saved) offerCharacters(tabId, list);
-  return { saved, failed, bare, error: !saved && failed.length ? failed[0].error : undefined };
+  return { saved, failed, bare, gen, error: !saved && failed.length ? failed[0].error : undefined };
 }
 
 // The pictures of the page in the tab: a known site's reader says (the post's pictures, full size, with their artist);
@@ -653,6 +710,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "recipe": return withComfy((base) => comfy.api(base, "/recipe/analyze", { method: "POST", body: { url: msg.url }, timeout: 60000 }));
       case "saveRecipe": return withComfy((base) => comfy.api(base, "/recipes", { method: "POST", body: { recipe: msg.recipe, thumb: msg.thumb } }));
       case "galleryRecipe": return recipeForGallery(msg);
+      case "galleryImage": return civitaiSave(msg, fromPage ? sender.tab && sender.tab.id : msg.tabId);
       case "promptoStatus": return withComfy(async (base) => {
         const st = await comfy.api(base, "/prompto/status", { raw: true }).catch(() => null);
         return { recipe: !!(st && Array.isArray(st.capture_kinds) && st.capture_kinds.includes("recipe")) };
