@@ -14,7 +14,7 @@ A Chrome and Edge extension for people who use [Model Librarian](https://github.
 
 <p align="center"><img src="docs/images/panel-best.png" width="370" alt="The panel on a model page: the best file for an RTX 4070, and the text encoder and VAE it also needs"></p>
 
-> **⚠ Needs Model Librarian 1.11.0 or newer**; 1.15.0 for everything here (image pages, badges, HuggingFace and CivArchive). in the ComfyUI you download into. CivitAI keys stay in Model Librarian (**Settings**); the extension never sees them.
+> **⚠ Needs Model Librarian 1.15.2 or newer** in the ComfyUI you download into (an older one is refused as too old). CivitAI keys stay in Model Librarian (**Settings**); the extension never sees them.
 
 ## ✨ Key Features
 
@@ -70,7 +70,7 @@ To update: pull or unzip the new version over the old one, then press the reload
 
 ## 🚀 Getting Started
 
-1. Make sure Model Librarian 1.15.0+ is installed in your ComfyUI (ComfyUI-Manager or the Comfy Registry).
+1. Make sure Model Librarian 1.15.2+ is installed in your ComfyUI (ComfyUI-Manager or the Comfy Registry).
 2. Start ComfyUI. Click the toolbar icon: it should say **Connected to ComfyUI**. It looks on ports 8188, 8000 (Comfy Desktop) and 8189 by itself; another address goes under **ComfyUI and settings**.
 3. Open a model on CivitAI and press **Download with Model Librarian** at the bottom right.
 4. Pick the version (★ marks the best one for your PC), then **Download** next to the file you want. On an image page, **Get its models with Model Librarian** fetches everything the image used.

@@ -6,6 +6,7 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
   - the card badges: a page sitting still isn't searched again and again; a card added later, or reused, gets its badge
   - "Get all missing" on a collection runs in the background, with progress, to the end
   - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
+  - the panel's "Get the missing ones when I download the model" box is kept, and the popup's box follows it
   - the popup's Cancel cancels in Model Librarian; Retry carries on in Model Librarian when it still has the download
   - the right-click "Download with Model Librarian" menu is there
 
@@ -187,6 +188,29 @@ async def run(check):
         await M.open_panel(c, f"{M.R}.querySelector('.item button.dl, .item .state')")
         room, top, redrawn, now = await scrolled_then_redrawn(c, pop)
         check(top > 20 and redrawn and now == top, f"  and so does the HuggingFace one ({top} -> {now}; drawn again: {redrawn})")
+        await ws.close()
+
+        # ---- the panel's own "Get the missing ones when I download the model" box: the choice is kept, and the popup's box follows
+        ws, c = await M.tab("https://civitai.com/models/3001/aurora-diffusion?modelVersionId=30011")
+        box = f"{M.R}.querySelector('.needs input[type=checkbox]')"
+        await M.open_panel(c, box)
+        with_needs = "chrome.storage.local.get({ settings: {} }).then((s) => (s.settings.withNeeds === undefined ? null : s.settings.withNeeds))"
+
+        async def kept_as(want):
+            for _ in range(30):
+                if await pop.js(with_needs) is want:
+                    await asyncio.sleep(0.3)  # (the popup and the panel draw it)
+                    return True
+                await asyncio.sleep(0.1)
+            return False
+        was = await c.js(f"{box}.checked")
+        await c.js(f"{box}.click()")
+        kept = await kept_as(False)
+        check(was is True and kept and await c.js(f"{box}.checked") is False and await pop.js("document.getElementById('withNeeds').checked") is False,
+              f"the panel's 'Get the missing ones' box, unticked: the choice is kept, and the popup's box follows (kept: {kept})")
+        await c.js(f"{box}.click()")
+        kept = await kept_as(True)
+        check(kept and await c.js(f"{box}.checked") is True and await pop.js("document.getElementById('withNeeds').checked") is True, "  and ticked again")
         await ws.close()
 
         # ---- popup: Cancel in Model Librarian; Retry carries on there

@@ -271,7 +271,7 @@
 
   function setWithNeeds(on) {
     s.withNeeds = on;
-    send({ type: "settings", withNeeds: on });
+    send({ type: "withNeeds", on });  // (kept: the popup's box and the other tabs follow)
     render();
   }
 

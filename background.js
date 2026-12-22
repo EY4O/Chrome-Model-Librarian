@@ -714,6 +714,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         pump(); // the popup isn't kept waiting for a whole send pass
         return load();
       }
+      // the one setting a page's panel has too (its "Get the missing ones when I download the model"): the others,
+      // the ComfyUI address above all, stay the popup's
+      case "withNeeds": await saveSettings({ withNeeds: msg.on !== false }); return { ok: true };
       case "scan": {
         await setupRules();
         const { settings } = await load();
