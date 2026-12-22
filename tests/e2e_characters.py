@@ -32,6 +32,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
+from e2e_util import worker  # noqa: E402
 
 HOSTS = ["danbooru.donmai.us", "cdn.donmai.us", "gelbooru.com", "img3.gelbooru.com", "civitai.com"]
 LORA_MODEL = {"id": 5001, "name": "Aurelia (Lighthouse Tales)", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -151,15 +152,7 @@ async def run(check, downloads):
         await c.js(f"{PANEL}.querySelector({json.dumps(selector)}).click()")
 
     try:
-        sw = None
-        for _ in range(80):
-            try:
-                sw = next((t for t in M.cdp_json("/json/list") if t["type"] == "service_worker" and t["url"].endswith("/background.js")), None)
-            except OSError:
-                pass
-            if sw:
-                break
-            await asyncio.sleep(0.25)
+        sw = await worker()
         ext_id = sw["url"].split("/")[2]
         pws, pop = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
         await pop.wait("document.readyState === 'complete'", 10)

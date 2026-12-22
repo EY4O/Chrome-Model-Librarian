@@ -418,11 +418,16 @@
     return { good: "✓ ", slow: "◐ ", no: "✗ " }[best] || "";
   }
 
+  let drawn = null;  // what the open panel last showed: while it's still that, it stays scrolled where it was
   function render() {
     if (root.activeElement && root.activeElement.tagName === "SELECT") { // don't close a list someone has open
       root.activeElement.addEventListener("blur", () => render(), { once: true });
       return;
     }
+    // (the panel is drawn again on every step of a download: without this it would jump back to its top each time)
+    const was = wrap.querySelector(".panel");
+    const view = `${s.key}|${s.imageUrl || ""}`;
+    const top = was && drawn === view ? was.scrollTop : 0;
     wrap.replaceChildren();
     if (!s.page) return void host.remove();
     if (!host.isConnected) document.documentElement.append(host);
@@ -479,10 +484,13 @@
       }
       if (s.error) body.append(h("div", { class: "err" }, s.error));
     }
-    wrap.append(h("div", { class: "panel" },
+    const panel = h("div", { class: "panel" },
       h("div", { class: "head" }, h("img", { src: ICON, alt: "" }), "Model Librarian", dot, isModel ? laterButton() : null,
         h("button", { class: "x", style: isModel ? "margin-left:4px" : "", title: "Close", onclick: () => { s.open = false; render(); } }, "×")),
-      body));
+      body);
+    wrap.append(panel);
+    panel.scrollTop = top;
+    drawn = view;
   }
 
   function sync() {
@@ -509,6 +517,7 @@
   chrome.storage.local.get({ queue: [], conn: { ok: false }, settings: {}, saved: [], collect: null }, (st) => {
     Object.assign(s, { queue: st.queue, conn: st.conn, withNeeds: st.settings.withNeeds !== false, later: st.saved, collect: st.collect });
     render();
+    badgesSoon(0);
   });
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== "local") return;
@@ -521,6 +530,7 @@
       s.conn = ch.conn.newValue || { ok: false };
       if (!was && s.conn.ok && s.page && s.page.kind === "model" && s.info) { s.needs = {}; loadModel(); } // connected now: library status, fit, companions
       if (!was && s.conn.ok && s.page && s.page.kind !== "model" && s.open && !s.recipe) loadRecipe(s.imageUrl || s.page.url);
+      if (!was && s.conn.ok) badgesSoon(0);  // (and which of the page's cards you have)
     }
     render();
   });
@@ -598,12 +608,24 @@
       el.title = ok ? (r.title || "") : (r && (r.error || r.skip)) || "Couldn't queue it";
       el.disabled = ok;
     }
+    if (ok) badgesSoon(0);  // (its card's badge says it's queued)
     if (s.open) render();
   }
-  let asking = false;
+  // The cards are looked at again when the page changes (cards added as you scroll, a card reused for another model),
+  // not on a clock: a page that's sitting still isn't searched at all, a busy one no more often than the clock did it
+  // (GAP), and a tab you aren't looking at not at all. A slow tick only asks again about what was learned two minutes ago.
+  const CARD = 'a[href*="/models/"]';
+  const GAP = 1500;
+  let badgeTimer = null, scanned = 0;
+  function badgesSoon(ms = Math.max(250, GAP - (Date.now() - scanned))) {
+    if (badgeTimer || document.hidden) return;
+    badgeTimer = setTimeout(() => { badgeTimer = null; scanned = Date.now(); badges(); }, ms);
+  }
+  let asking = false, askedMeanwhile = false;
   async function badges() {
-    if (!s.conn.ok || asking) return;
-    const cards = [...document.querySelectorAll('a[href*="/models/"]')].filter((a) => a.querySelector("img, video") && !a.closest("#model-librarian-ext"));
+    if (!s.conn.ok || document.hidden) return;
+    if (asking) { askedMeanwhile = true; return; }  // (the cards that came meanwhile: looked at when the answer is in)
+    const cards = [...document.querySelectorAll(CARD)].filter((a) => a.querySelector("img, video") && !a.closest("#model-librarian-ext"));
     const idOf = (a) => { const m = a.getAttribute("href").match(/\/models\/(\d+)/); return m ? m[1] : null; };
     const now = Date.now();
     const fresh = [...new Set(cards.map(idOf).filter((id) => id && !(known.get(id)?.at > now - 120000)))]; // asked again after 2 min
@@ -613,6 +635,8 @@
       asking = false;
       if (r && !r.error) for (const id of fresh.slice(0, 100)) known.set(id, { ...((r[id]) || { status: "missing" }), at: now });
       if (s.open && s.page && s.page.kind === "collection") render();
+      if (askedMeanwhile || (r && !r.error && fresh.length > 100)) badgesSoon();  // (and the rest of a long page, 100 at a time)
+      askedMeanwhile = false;
     }
     for (const a of cards) {
       const st = known.get(idOf(a));
@@ -638,7 +662,18 @@
       a.append(b);
     }
   }
-  setInterval(badges, 1500);
+  // what changes the cards: one added (or something added inside one: its picture), a link pointed at another model, or
+  // a badge of ours taken off by the page (its own badges put on aren't news)
+  const isCard = (n) => n.nodeType === 1 && !n.classList.contains("ml-badge") && (n.matches(CARD) || !!n.closest(CARD) || !!n.querySelector(CARD));
+  new MutationObserver((records) => {
+    for (const r of records) {
+      const touched = r.type === "attributes" ? r.target.matches(CARD) || String(r.oldValue || "").includes("/models/")
+        : [...r.addedNodes].some(isCard) || [...r.removedNodes].some((n) => n.nodeType === 1 && n.classList.contains("ml-badge"));
+      if (touched) return badgesSoon();
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href"], attributeOldValue: true });
+  document.addEventListener("visibilitychange", () => badgesSoon(0));
+  setInterval(badgesSoon, 30000, 0);
 
   sync();
   // pushState from the page's own scripts isn't visible here, so watch the address.

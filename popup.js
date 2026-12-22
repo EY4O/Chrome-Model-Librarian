@@ -1,6 +1,7 @@
 // The toolbar popup: is ComfyUI there, the download queue with progress, and the ComfyUI address.
 import { fmtSize } from "./lib/civitai.js";
 import { isLoopback, normalizeBase, originPattern } from "./lib/comfy.js";
+import { saveStatus } from "./lib/gallery.js";
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -93,7 +94,7 @@ async function drawLater() {
     h("button", { class: "link", title: "Remove", onclick: () => send({ type: "saveForLater", remove: true, entry: x }).then(drawLater) }, "×"))));
 }
 
-async function refresh() { const st = await send({ type: "state" }); if (st && st.conn) render(st); drawLater(); }
+async function refresh() { const st = await send({ type: "state" }); if (st && st.conn) render(st); drawLater(); drawSave(); }
 async function check() { const st = await send({ type: "pump" }); if (st && st.conn) render(st); else refresh(); }
 
 // ---------------------------------------------------------------- Save from this page (for Model Librarian Gallery)
@@ -105,7 +106,7 @@ function drawPicks() {
     h("img", { src: p.item.thumb || p.item.src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }))));
   const n = picks.filter((p) => p.on).length;
   $("gallerySave").textContent = n ? `Save ${n}` : "Save";
-  $("gallerySave").disabled = !n;
+  $("gallerySave").disabled = !n || saving;
 }
 $("galleryPick").onclick = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -119,15 +120,28 @@ $("galleryPick").onclick = async () => {
 };
 $("galleryAll").onclick = () => { picks.forEach((p) => { p.on = true; }); drawPicks(); };
 $("galleryNone").onclick = () => { picks.forEach((p) => { p.on = false; }); drawPicks(); };
+// How a save stands is kept by the service worker (gsave in storage), not here: this popup closes as soon as you click
+// anywhere else, and the save carries on. Opened again, it shows how far it's got; how it went is said once (a
+// notification said it meanwhile if no popup was open), unless that was long ago.
+const SAVE_NEWS = 10 * 60000;
+let saving = false, sending = false;  // a save under way (anyone's); this popup's own, asked for and not answered yet
+async function drawSave() {
+  const { gsave } = await chrome.storage.local.get({ gsave: null });
+  saving = sending || (!!gsave && !gsave.done);
+  if (gsave && !(gsave.done && Date.now() - (gsave.ended || 0) > SAVE_NEWS)) $("galleryMsg").textContent = saveStatus(gsave);
+  if (gsave && gsave.done) chrome.storage.local.remove("gsave");
+  $("gallerySave").disabled = saving || !picks.some((p) => p.on);
+}
 $("gallerySave").onclick = async () => {
   const items = picks.filter((p) => p.on).map((p) => p.item);
+  sending = saving = true;
   $("gallerySave").disabled = true;
   $("galleryMsg").textContent = `Saving ${items.length}…`;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const r = await send({ type: "gallerySave", items, tabId: tab && tab.id });  // (a post's characters you don't have: offered on its page)
-  $("galleryMsg").textContent = r && r.saved ? `Saved ${r.saved}${r.failed && r.failed.length ? `; ${r.failed.length} didn't (${r.failed[0].error})` : ""}. They're in the Gallery's New downloads.`
-    : `Didn't save: ${(r && r.error) || "something went wrong"}`;
-  $("gallerySave").disabled = false;
+  if (!r || (r.error && !r.saved && !(r.failed || []).length)) $("galleryMsg").textContent = `Didn't save: ${(r && r.error) || "something went wrong"}`;  // (it never started)
+  sending = false;
+  drawSave();
 };
 
 $("clear").onclick = () => send({ type: "clear" }).then(refresh);

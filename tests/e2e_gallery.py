@@ -6,6 +6,9 @@ copies of the sites it knows (never the real sites): Pixiv, X, Danbooru and Pawc
   - Pixiv's original only comes with Pixiv as the referrer: the extension's rule gives it
   - X's picture at its original size, the account as the artist, the hashtags as tags
   - "Save from this page" lists the post's pictures (every page of a Pixiv set); saving them saves each with its note
+  - Danbooru's and e621's safe-mode mirrors (safebooru.donmai.us, e926.net) have the button and are read too
+  - a post that can't be read is saved as the page shows it, and the button says so
+  - a "Save from this page" carries on when the popup is closed, and a notification says how it went
   - the right-click "Save to Model Librarian Gallery" menu is there
 
   python tests/e2e_gallery.py
@@ -16,6 +19,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -29,9 +33,10 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
+from e2e_util import close_pages, worker  # noqa: E402
 
 HOSTS = ["www.pixiv.net", "i.pximg.net", "x.com", "pbs.twimg.com", "danbooru.donmai.us", "pawchive.pw", "n2.pawchive.pw", "img.pawchive.pw",
-         "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com"]
+         "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net"]
 SEEN = []  # (host, path, referer) of every request
 
 
@@ -72,9 +77,18 @@ async def sites(request: web.Request):
         if path == "/ajax/illust/555/pages":
             base = "https://i.pximg.net/img-original/img/2024/01/01/00/00/00/555_p{}.png"
             return web.json_response({"error": False, "body": [{"urls": {"original": base.format(n), "small": base.format(n)}} for n in (0, 1)]})
+        if path == "/en/artworks/600":  # a set whose originals come slowly: time to close the popup while they're saved
+            return html("Tide", "<img src='https://i.pximg.net/c/600x1200_90/img-master/img/2024/02/01/00/00/00/600_p0_master1200.jpg' width=600 height=800>")
+        if path == "/ajax/illust/600":
+            return web.json_response({"error": False, "body": {"illustTitle": "Tide", "userName": "Mika", "userId": "42", "tags": {"tags": []}}})
+        if path == "/ajax/illust/600/pages":
+            base = "https://i.pximg.net/img-original/img/2024/02/01/00/00/00/600_p{}.png"
+            return web.json_response({"error": False, "body": [{"urls": {"original": base.format(n), "small": base.format(n)}} for n in (0, 1, 2)]})
     if host == "i.pximg.net":  # Pixiv's originals: only with Pixiv as the referrer
         if not request.headers.get("Referer", "").startswith("https://www.pixiv.net/"):
             return web.Response(status=403, text="no referrer")
+        if "/img-original/" in path and "/600_p" in path:
+            await asyncio.sleep(1.5)
         return img((40, 90, 160))
     if host == "x.com" and path == "/inkling_jp/status/1712345678901234567":
         return html("Post", """<article><a href='/inkling_jp/status/1712345678901234567'><time datetime='2024-04-05T10:11:12.000Z'>Apr 5</time></a>
@@ -94,8 +108,30 @@ async def sites(request: web.Request):
             return web.json_response({"file_url": "https://danbooru.donmai.us/data/0123456789abcdef0123456789abcdef.png", "md5": "0123456789abcdef0123456789abcdef",
                                       "file_ext": "png", "tag_string_artist": "mika_art", "tag_string_character": "hatsune_miku", "tag_string_copyright": "vocaloid",
                                       "tag_string_general": "1girl solo", "preview_file_url": "https://danbooru.donmai.us/data/sample-0123456789abcdef0123456789abcdef.jpg"})
+        if path == "/posts/779":  # a post Danbooru won't describe (its JSON fails): saved as shown, and said so
+            return html("Post 779", "<img id='image' src='https://danbooru.donmai.us/data/sample-22222222222222222222222222222222.png' width=600 height=800>")
+        if path == "/posts/779.json":
+            return web.Response(status=500, text="oops")
         if path.startswith("/data/"):
             return img((60, 160, 90))
+    if host == "safebooru.donmai.us":  # Danbooru's safe-mode mirror: the same posts, the same JSON
+        if path == "/posts/778":
+            return html("Post", "<img id='image' src='https://safebooru.donmai.us/data/sample-11111111111111111111111111111111.jpg' width=600 height=800>")
+        if path == "/posts/778.json":
+            return web.json_response({"id": 778, "file_url": "https://safebooru.donmai.us/data/11111111111111111111111111111111.png", "md5": "11111111111111111111111111111111",
+                                      "file_ext": "png", "tag_string_artist": "ren_ito", "tag_string_character": "", "tag_string_copyright": "original",
+                                      "tag_string_general": "scenery lighthouse", "preview_file_url": "https://safebooru.donmai.us/data/sample-11111111111111111111111111111111.jpg"})
+        if path.startswith("/data/"):
+            return img((60, 130, 160))
+    if host == "e926.net":  # e621's safe-mode mirror
+        if path == "/posts/12":
+            return html("Post", "<img id='image' src='https://e926.net/data/sample/33333333333333333333333333333333.jpg' width=600 height=800>")
+        if path == "/posts/12.json":
+            return web.json_response({"post": {"id": 12, "file": {"url": "https://e926.net/data/33333333333333333333333333333333.png", "md5": "33333333333333333333333333333333", "ext": "png"},
+                                               "preview": {"url": "https://e926.net/data/sample/33333333333333333333333333333333.jpg"}, "description": "Morning walk",
+                                               "tags": {"artist": ["conditional_dnp", "fen_wilder"], "character": [], "species": ["fox"], "general": ["outside"]}}})
+        if path.startswith("/data/"):
+            return img((160, 110, 60))
     if host == "pawchive.pw":
         if path == "/patreon/user/9/post/33":
             return html("Post", """<a class='post__user-name' href='/patreon/user/9'> Sic </a><h1 class='post__title'><span>Lanterns</span></h1>
@@ -147,15 +183,7 @@ async def run(check, downloads):
               [os.path.relpath(os.path.join(d, x), profile) for d, _, fs in os.walk(profile) for x in fs if x.lower().endswith((".png", ".jpg", ".json")) and "Extension" not in d][:8], ")")
         return None
     try:
-        sw = None
-        for _ in range(80):
-            try:
-                sw = next((t for t in M.cdp_json("/json/list") if t["type"] == "service_worker" and t["url"].endswith("/background.js")), None)
-            except OSError:
-                pass
-            if sw:
-                break
-            await asyncio.sleep(0.25)
+        sw = await worker()
         ext_id = sw["url"].split("/")[2]
 
         # ---- Pixiv: the save button on the picture -> the original, with its note
@@ -262,9 +290,96 @@ async def run(check, downloads):
               "Gelbooru: the original from its page, the artist tag, the tags")
         await ws.close()
 
-        # ---- the right-click menu is registered
+        # ---- Danbooru's and e621's safe-mode mirrors: the button is there too, and the post is read (kept as the page it's from)
+        for url, name, want in (
+                ("https://safebooru.donmai.us/posts/778", "__drawn_by_ren_ito__11111111111111111111111111111111.png",
+                 {"site": "danbooru", "page": "https://safebooru.donmai.us/posts/778", "artist": "ren ito", "tags": ["original", "scenery", "lighthouse"]}),
+                ("https://e926.net/posts/12", "__drawn_by_fen_wilder__33333333333333333333333333333333.png",
+                 {"site": "e621", "page": "https://e926.net/posts/12", "artist": "fen wilder", "tags": ["fox", "outside"], "description": "Morning walk"})):
+            host = url.split("/")[2]
+            ws, c = await M.tab(url, scale=1)
+            await c.wait("document.images[0] && document.images[0].complete", 20)
+            await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+            for _ in range(24):
+                there = await c.js(f"!!({btn} && !{btn}.hidden)")
+                if there:
+                    break
+                await asyncio.sleep(0.25)
+            check(there, f"{host}: the Save button is on the picture")
+            if there:
+                for _ in range(24):
+                    if await c.js(f"{btn}.querySelector('img').complete"):
+                        break
+                    await asyncio.sleep(0.25)
+                check(await c.js(f"{btn}.querySelector('img').naturalWidth > 0"), "  with its icon (the page may load it)")
+                await c.js(f"{btn}.click()")
+                note = await saved(name)
+                check(note is not None and all(note.get(k) == v for k, v in want.items()),
+                      f"  the post is read: the original, its artist and tags, as {want['site']}'s, from the page it's on ({note and note.get('page')})")
+            await ws.close()
+
+        # ---- a post that can't be read (the site changed, or didn't answer): saved as the page shows it, and said so
+        ws, c = await M.tab("https://danbooru.donmai.us/posts/779", scale=1)
+        await c.wait("document.images[0] && document.images[0].complete", 20)
+        await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+        await c.wait(f"{btn} && !{btn}.hidden", 10)
+        await c.js(f"{btn}.click()")
+        note = await saved("sample-22222222222222222222222222222222.png")
+        check(note is not None and not note.get("artist") and not note.get("tags") and note.get("page") == "https://danbooru.donmai.us/posts/779",
+              "a post that can't be read: the picture is saved as the page shows it, with the page it's on")
+        for _ in range(40):
+            label = await c.js(f"{btn}.textContent.trim() + ' | ' + {btn}.title")
+            if "Saved" in label or "Didn't" in label:
+                break
+            await asyncio.sleep(0.25)
+        check(label.startswith("Saved as shown |") and "couldn't read this post" in label and "without its artist" in label,
+              f"  and the button says so, not that it's saved like any other ({label[:70]}…)")
+        await ws.close()
+
+        # ---- "Save from this page" with the popup closed while it's saving (the real one closes as soon as you click elsewhere)
         swws = await M.websockets.connect(sw["webSocketDebuggerUrl"], max_size=None)
         swc = M.CDP(swws)
+        told = "new Promise((r) => chrome.notifications.getAll((all) => r(Object.keys(all || {}).filter((k) => k.startsWith('ml-gallery-page-')))))"
+        check(await swc.js(told) == [], "Save from this page, the popup open: it says how it went itself (no notification)")
+        ws, c = await M.tab("https://www.pixiv.net/en/artworks/600", scale=1)
+        await c.wait("document.images[0] && document.images[0].complete", 20)
+        r = await pop.js("""chrome.tabs.query({}).then(async (ts) => { for (const t of ts) { const r = await chrome.runtime.sendMessage({ type: 'galleryPage', tabId: t.id });
+            if (r && r.known && r.items && r.items.length === 3) return r; } return null; })""")
+        check(bool(r), "a 3-page set to save")
+        if r:
+            await pop.js(f"void chrome.runtime.sendMessage({{ type: 'gallerySave', items: {json.dumps(r['items'])} }}); 1")
+            msg = ""
+            for _ in range(40):
+                msg = await pop.js("document.getElementById('galleryMsg').textContent")
+                if re.match(r"^Saving \d of 3…$", msg):
+                    break
+                await asyncio.sleep(0.1)
+            check(bool(re.match(r"^Saving \d of 3…$", msg)), f"  the popup says how far it's got ({msg!r})")
+            await pws.close()
+            check(close_pages(f"chrome-extension://{ext_id}/popup.html") == 1, "  the popup is closed while it's saving")
+            g = None
+            for _ in range(120):
+                g = await swc.js("chrome.storage.local.get({ gsave: null }).then((s) => s.gsave)")
+                if g and g.get("done"):
+                    break
+                await asyncio.sleep(0.25)
+            notes = [await saved(f"600_p{n}.png", timeout=5) for n in (0, 1, 2)]
+            check(g and g.get("done") and g.get("saved") == 3 and not g.get("failed") and all(notes), f"  the save carries on to the end ({g and g.get('saved')} of 3 saved)")
+            ids = await swc.js(told)
+            check(g and ids == [f"ml-gallery-page-{g['id']}"], f"  and a notification says how it went ({ids})")
+            pws, pop = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
+            msg = ""
+            for _ in range(40):
+                msg = await pop.js("document.getElementById('galleryMsg').textContent")
+                if msg.startswith("Saved"):
+                    break
+                await asyncio.sleep(0.25)
+            check(msg == "Saved 3. They're in the Gallery's New downloads.", f"  the popup, opened again, says it too ({msg!r})")
+            await asyncio.sleep(0.5)
+            check(await swc.js("chrome.storage.local.get({ gsave: null }).then((s) => s.gsave)") is None, "  once")
+        await ws.close()
+
+        # ---- the right-click menu is registered
         menu = await swc.js("new Promise((r) => chrome.contextMenus.update('ml-gallery', {}, () => r(!chrome.runtime.lastError)))")
         check(menu, "right-click: the Save to Model Librarian Gallery menu is there")
         await swws.close()

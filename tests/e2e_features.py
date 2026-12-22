@@ -3,7 +3,9 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
 
   - "↑ Get update" on a card queues the newer version (without following the card's link), found through
     Model Librarian's lookup with your key when CivitAI's public API won't show the model
+  - the card badges: a page sitting still isn't searched again and again; a card added later, or reused, gets its badge
   - "Get all missing" on a collection runs in the background, with progress, to the end
+  - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
   - the popup's Cancel cancels in Model Librarian; Retry carries on in Model Librarian when it still has the download
   - the right-click "Download with Model Librarian" menu is there
 
@@ -27,6 +29,7 @@ from aiohttp import web
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
+from e2e_util import own_world, worker  # noqa: E402
 
 CALLS = []
 RAW_3003 = {"id": 3003, "name": "Paper Lantern", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -70,6 +73,24 @@ def called(method, path, **match):
     return [c for c in CALLS if c[0] == method and c[1] == path and all(c[3].get(k) == v for k, v in match.items())]
 
 
+async def scrolled_then_redrawn(c, pop):
+    """Scroll the open panel, then have it drawn again as a download's progress does (the queue changes): how far it
+    could scroll, where it was put, whether it was drawn again, and where it is now."""
+    panel = f"{M.R}.querySelector('.panel')"
+    room = await c.js(f"{panel}.scrollHeight - {panel}.clientHeight")
+    await c.js(f"{panel}.scrollTop = Math.min(60, {room}); {panel}.__before = true; 1")
+    top = await c.js(f"{panel}.scrollTop")
+    await pop.js("""chrome.storage.local.get({ queue: [] }).then(({ queue }) => { if (!queue.length) throw new Error('nothing queued');
+        return chrome.storage.local.set({ queue: queue.map((x, i) => (i ? x : { ...x, nudged: Date.now() })) }); })""")
+    redrawn = False
+    for _ in range(30):
+        redrawn = not await c.js(f"!!{panel}.__before")
+        if redrawn:
+            break
+        await asyncio.sleep(0.1)
+    return room, top, redrawn, await c.js(f"{panel}.scrollTop")
+
+
 async def run(check):
     profile = tempfile.mkdtemp(prefix="ml_ext_edge_")
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
@@ -77,15 +98,7 @@ async def run(check):
                              "--host-resolver-rules=MAP civitai.com 127.0.0.1, MAP huggingface.co 127.0.0.1",
                              "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
     try:
-        sw = None
-        for _ in range(80):
-            try:
-                sw = next((t for t in M.cdp_json("/json/list") if t["type"] == "service_worker" and t["url"].endswith("/background.js")), None)
-            except OSError:
-                pass
-            if sw:
-                break
-            await asyncio.sleep(0.25)
+        sw = await worker()
         ext_id = sw["url"].split("/")[2]
         pws, pop = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
         await pop.wait("document.readyState === 'complete'", 10)
@@ -115,6 +128,37 @@ async def run(check):
         await ws.close()
         ws, c = await M.tab("https://civitai.com/collections/77")
         await c.wait("document.querySelectorAll('.ml-badge').length >= 5", 30)
+
+        # ---- the card badges: the page isn't searched while it sits still; a card that comes later, or changes, is seen
+        world = await own_world(c)
+
+        async def own(expr):  # (in the extension's own world in the page: what its script sees)
+            return (await c.call("Runtime.evaluate", contextId=world, expression=expr, returnByValue=True))["result"].get("value")
+        await own("""(() => { const q = Document.prototype.querySelectorAll; self.__searches = 0;
+            Document.prototype.querySelectorAll = function (s) { if (String(s).includes('/models/')) self.__searches++; return q.apply(this, arguments); }; })()""")
+        await asyncio.sleep(2)  # (one that was already on its way)
+        before = await own("self.__searches")
+        await asyncio.sleep(6)
+        idle = await own("self.__searches") - before
+        check(world is not None and idle <= 1, f"card badges: a page sitting still isn't searched over and over ({idle} in 6 s; it was one every 1.5 s)")
+        await c.js("""(() => { const a = document.createElement('a'); a.id = 'late'; a.className = 'card'; a.href = '/models/3012/late';
+            a.innerHTML = '<img src="/samples/1.jpg" alt="Late"><div>Late</div>'; document.querySelector('.grid').append(a); })()""")
+        late = True
+        try:
+            await c.wait("document.querySelector('#late .ml-badge')", 6)
+        except RuntimeError:
+            late = False
+        check(late, "  a card that comes later (as you scroll) gets its badge")
+        # (a card the page reuses for another model: 3002 isn't yours, 3005 is; 3001 is, 3004 isn't)
+        await c.js("""document.querySelector('a[href*="/models/3002"]').setAttribute('href', '/models/3005/reused'); document.querySelector('a[href*="/models/3001"]').id = 'was-mine';
+            document.getElementById('was-mine').setAttribute('href', '/models/3004/reused'); 1""")
+        reused = True
+        try:
+            await c.wait("document.querySelector('a[href=\"/models/3005/reused\"] .ml-badge') && !document.querySelector('#was-mine .ml-badge')", 6)
+        except RuntimeError:
+            reused = False
+        check(reused, "  a card pointed at another model gets that model's badge (or loses its own)")
+
         await M.open_panel(c, f"[...{M.R}.querySelectorAll('button')].some((b) => b.textContent.startsWith('Get all'))")
         n_missing = await c.js(f"Number(([...{M.R}.querySelectorAll('button')].find((b) => /Get all \\d+ missing/.test(b.textContent)) || {{}}).textContent.match(/\\d+/)[0])")
         await c.js(f"[...{M.R}.querySelectorAll('button')].find((b) => /Get all \\d+ missing/.test(b.textContent)).click()")
@@ -132,6 +176,17 @@ async def run(check):
         text = await c.js(f"{M.R}.querySelector('.body')?.innerText || ''")
         summary = next((l for l in text.splitlines() if re.match(r"^\d+ queued", l)), "")
         check(bool(summary), f"  the panel shows the outcome ({summary!r})")
+
+        # ---- the open panel stays where you scrolled it when it's drawn again (every step of a download does that)
+        await c.call("Emulation.setDeviceMetricsOverride", width=1280, height=380, deviceScaleFactor=2, mobile=False)  # (short: the panel scrolls)
+        await asyncio.sleep(0.4)
+        room, top, redrawn, now = await scrolled_then_redrawn(c, pop)
+        check(room > 20 and top > 0 and redrawn and now == top, f"the CivitAI panel stays where you scrolled it when a download moves on ({top} -> {now}; drawn again: {redrawn})")
+        await ws.close()
+        ws, c = await M.tab("https://huggingface.co/sample-org/aurora-diffusion/blob/main/split_files/text_encoders/sample_te_fp8.safetensors", 1280, 180)
+        await M.open_panel(c, f"{M.R}.querySelector('.item button.dl, .item .state')")
+        room, top, redrawn, now = await scrolled_then_redrawn(c, pop)
+        check(top > 20 and redrawn and now == top, f"  and so does the HuggingFace one ({top} -> {now}; drawn again: {redrawn})")
         await ws.close()
 
         # ---- popup: Cancel in Model Librarian; Retry carries on there

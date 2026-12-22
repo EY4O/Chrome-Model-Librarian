@@ -99,11 +99,13 @@
       const t = (s) => String(s || "").replace(/\s+/g, "_").replace(/[^\w()'-]+/g, "").slice(0, 60);
       return artist ? `__${character ? t(character) + "_" : ""}drawn_by_${t(artist)}__${md5}${e}` : `${md5}${e}`;
     },
+    // (Danbooru's and e621's safe-mode mirrors, safebooru.donmai.us and e926.net, are the same posts under the same numbers:
+    // the page is the one you saved from, the site the one the Gallery knows)
     async danbooru(id) {
       const p = await json(`/posts/${id}.json`);
       const artist = (p.tag_string_artist || "").split(" ")[0];
       return [{ src: p.file_url, thumb: p.preview_file_url || p.file_url, name: this.named(p.md5, "." + p.file_ext, artist, (p.tag_string_character || "").split(" ")[0]),
-        page: `https://danbooru.donmai.us/posts/${id}`, site: "danbooru", post: String(id), artist: artist.replace(/_/g, " "),
+        page: `${location.origin}/posts/${id}`, site: "danbooru", post: String(id), artist: artist.replace(/_/g, " "),
         artist_url: artist ? `https://danbooru.donmai.us/artists/show_or_new?name=${encodeURIComponent(artist)}` : undefined,
         tags: [p.tag_string_character, p.tag_string_copyright, p.tag_string_general].join(" ").split(" ").filter(Boolean).map((t) => t.replace(/_/g, " ")),
         characters: (p.tag_string_character || "").split(" ").filter(Boolean) }];  // (each one as a character for the note: background.js)
@@ -111,7 +113,7 @@
     async e621(id) {
       const { post: p } = await json(`/posts/${id}.json`);
       const artist = (p.tags.artist || []).find((a) => !["conditional_dnp", "sound_warning", "unknown_artist"].includes(a)) || "";
-      return [{ src: p.file.url, thumb: p.preview?.url || p.file.url, name: this.named(p.file.md5, "." + p.file.ext, artist), page: `https://e621.net/posts/${id}`,
+      return [{ src: p.file.url, thumb: p.preview?.url || p.file.url, name: this.named(p.file.md5, "." + p.file.ext, artist), page: `${location.origin}/posts/${id}`,
         site: "e621", post: String(id), artist: artist.replace(/_/g, " "), description: p.description || "",
         tags: [...(p.tags.character || []), ...(p.tags.species || []), ...(p.tags.general || [])].map((t) => t.replace(/_/g, " ")) }];
     },
@@ -127,8 +129,8 @@
       return [{ src, thumb: src, name: md5 ? this.named(md5, ext(src), artist, this.tag(doc, "character")[0]) : undefined, page: url, site, post: id,
         artist: artist.replace(/_/g, " "), tags: [...this.tag(doc, "character"), ...this.tag(doc, "copyright"), ...this.tag(doc, "general")].map((t) => t.replace(/_/g, " ")) }];
     },
-    site: () => ({ "danbooru.donmai.us": "danbooru", "e621.net": "e621", "gelbooru.com": "gelbooru", "safebooru.org": "safebooru", "yande.re": "yandere",
-      "konachan.com": "konachan", "konachan.net": "konachan" })[host],
+    site: () => ({ "danbooru.donmai.us": "danbooru", "safebooru.donmai.us": "danbooru", "e621.net": "e621", "e926.net": "e621", "gelbooru.com": "gelbooru",
+      "safebooru.org": "safebooru", "yande.re": "yandere", "konachan.com": "konachan", "konachan.net": "konachan" })[host],
     idOf(href) {
       const u = new URL(href, location.href);
       return u.searchParams.get("id") || (u.pathname.match(/\/posts?\/(?:show\/)?(\d+)/) || [])[1];
@@ -176,18 +178,25 @@
   };
 
   const READERS = { "www.pixiv.net": pixiv, "x.com": x, "twitter.com": x, "mobile.twitter.com": x, "www.deviantart.com": deviantart, "pawchive.pw": pawchive,
-    "danbooru.donmai.us": booru, "e621.net": booru, "gelbooru.com": booru, "safebooru.org": booru, "yande.re": booru, "konachan.com": booru, "konachan.net": booru };
+    "danbooru.donmai.us": booru, "safebooru.donmai.us": booru, "e621.net": booru, "e926.net": booru, "gelbooru.com": booru, "safebooru.org": booru,
+    "yande.re": booru, "konachan.com": booru, "konachan.net": booru };
   const reader = READERS[host];
   if (!reader) return;
 
-  // a picture the reader can't place (an odd page): itself, with the page it's on
-  const plainItem = (img) => ({ src: img.currentSrc || img.src, thumb: img.src, page: location.href, title: document.title });
+  // a picture the reader can't place (an odd page), or whose post couldn't be read (the site changed, or didn't answer):
+  // itself, as the page shows it, with the page it's on. asShown says which, so the save doesn't pass for a full one:
+  // "unread" (a post that couldn't be read) or "plain" (no post to read)
+  const plainItem = (img, why) => ({ src: img.currentSrc || img.src, thumb: img.src, page: location.href, title: document.title, asShown: why });
   async function itemsFor(img) {
     try {
-      const got = await reader.one(img);
-      if (got && got.length) return got;
-    } catch (e) { console.warn("Model Librarian: couldn't read this post", e); }
-    return [plainItem(img)];
+      const got = await reader.one(img) || [];
+      const full = got.filter((it) => it && it.src);
+      if (full.length) return full;
+      return [plainItem(img, got.length ? "unread" : "plain")];  // (a post whose file the site won't give: read, but not its picture)
+    } catch (e) {
+      console.warn("Model Librarian: couldn't read this post", e);
+      return [plainItem(img, "unread")];
+    }
   }
 
   // ---------------------------------------------------------------- the save button on a picture
@@ -206,6 +215,12 @@
   const btn = root.querySelector("button");
   root.querySelector("img").src = chrome.runtime.getURL("icons/icon32.png");
   const label = root.querySelector("span");
+  const TITLE = btn.title;
+  // what the button says of a picture saved as the page shows it, instead of the post's own with its details
+  const AS_SHOWN = {
+    unread: "Model Librarian couldn't read this post (the site may have changed, or didn't answer), so the picture was saved as this page shows it, which may be smaller than the original, without its artist, title or tags.",
+    plain: "This picture isn't one of a post Model Librarian can read here, so it was saved as this page shows it, without an artist, title or tags.",
+  };
   let target = null, hideTimer = null;
   document.documentElement.append(box);
 
@@ -220,7 +235,7 @@
   const hide = () => { btn.hidden = true; target = null; };
   document.addEventListener("mouseover", (e) => {
     const img = e.target.closest?.("img");
-    if (img && img !== target && img.naturalWidth >= MIN) { clearTimeout(hideTimer); target = img; label.textContent = "Save"; place(); }
+    if (img && img !== target && img.naturalWidth >= MIN) { clearTimeout(hideTimer); target = img; label.textContent = "Save"; btn.title = TITLE; place(); }
   }, true);
   document.addEventListener("mouseout", (e) => {
     if (e.target === target && e.relatedTarget !== box) hideTimer = setTimeout(hide, 250);
@@ -236,8 +251,9 @@
     label.textContent = "Saving…";
     const items = await itemsFor(img);
     const r = await chrome.runtime.sendMessage({ type: "gallerySave", items }).catch((err) => ({ error: err.message }));
-    label.textContent = r && r.saved ? (r.saved > 1 ? `Saved ${r.saved}` : "Saved ✓") : "Didn't save";
-    btn.title = r && r.error ? r.error : btn.title;
+    const shown = r && r.saved ? AS_SHOWN[items[0].asShown] : null;  // (not the post's own picture: said, not passed off as one)
+    label.textContent = r && r.saved ? (shown ? "Saved as shown" : r.saved > 1 ? `Saved ${r.saved}` : "Saved ✓") : "Didn't save";
+    btn.title = r && r.error ? r.error : shown || TITLE;
   });
 
   // ---------------------------------------------------------------- what the right-click menu and the popup ask

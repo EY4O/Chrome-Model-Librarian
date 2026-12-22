@@ -195,11 +195,15 @@
   }
 
   // ---------------------------------------------------------------- the panel
+  let drawn = null;  // the page the open panel last showed: while it's still that, it stays scrolled where it was
   function render() {
     if (root.activeElement && root.activeElement.tagName === "SELECT") { // don't close a list someone has open
       root.activeElement.addEventListener("blur", () => render(), { once: true });
       return;
     }
+    // (the panel is drawn again on every step of a download: without this it would jump back to its top each time)
+    const was = wrap.querySelector(".panel");
+    const top = was && drawn === s.key ? was.scrollTop : 0;
     wrap.replaceChildren();
     if (!s.page) return void host.remove();
     if (!host.isConnected) document.documentElement.append(host);
@@ -213,8 +217,11 @@
     if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension and start when it is.`));
     if (s.page.site === "hf") hfBody(body); else caBody(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
-    wrap.append(h("div", { class: "panel" }, h("div", { class: "head" }, h("img", { class: "ic", src: ICON, alt: "" }), "Model Librarian", dot,
-      h("button", { class: "x", title: "Close", onclick: () => { s.open = false; render(); } }, "×")), body));
+    const panel = h("div", { class: "panel" }, h("div", { class: "head" }, h("img", { class: "ic", src: ICON, alt: "" }), "Model Librarian", dot,
+      h("button", { class: "x", title: "Close", onclick: () => { s.open = false; render(); } }, "×")), body);
+    wrap.append(panel);
+    panel.scrollTop = top;
+    drawn = s.key;
   }
 
   function sync() {

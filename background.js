@@ -6,7 +6,7 @@ import * as comfy from "./lib/comfy.js";
 import * as Q from "./lib/queue.js";
 import { fetchModel, normalizeModel } from "./lib/civitai.js";
 import { assess, recommend, gpuName, needsTextEncoder, textEncoderOf } from "./lib/fit.js";
-import { FOLDER, NOTE, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote } from "./lib/gallery.js";
+import { FOLDER, NOTE, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus } from "./lib/gallery.js";
 import * as B from "./lib/booru.js";
 
 const RULE_ID = 1;
@@ -375,9 +375,44 @@ async function offerCharacters(tabId, list) {
   if (missing.length) chrome.tabs.sendMessage(tabId, { type: "charOffer", tags: missing, live: !!knownCharacters.live }).catch(() => {});
 }
 
-async function gallerySave(items, tabId) {
+// "Save from this page" is the popup's, and a popup closes as soon as you click anywhere else: how far a save has got is
+// kept in storage (gsave), for a popup opened again to show, and how it went is a notification when no popup is there.
+let tracked = 0;  // such saves under way in this worker
+const popupOpen = async () => (await chrome.runtime.getContexts({ contextTypes: ["POPUP", "TAB"] }).catch(() => []))
+  .some((c) => String(c.documentUrl || "").startsWith(chrome.runtime.getURL("popup.html")));
+// (one the browser stopped this worker in the middle of: said so, not left as saving for ever)
+chrome.storage.local.get({ gsave: null }).then(({ gsave }) => {
+  if (gsave && !gsave.done && !tracked) chrome.storage.local.set({ gsave: { ...gsave, done: true, stopped: true, ended: Date.now() } });
+});
+
+async function gallerySave(items, tabId, track = false) {
   const list = (Array.isArray(items) ? items : []).filter((it) => it && /^https?:\/\//.test(String(it.src || ""))).slice(0, 200).map((it) => ({ ...it }));
   if (!list.length) return { saved: 0, failed: [], error: "Nothing to save" };
+  if (!track) return saveList(list, tabId);
+  const id = Date.now();
+  const tell = (patch) => chrome.storage.local.set({ gsave: { id, total: list.length, ...patch } }).catch(() => {});
+  let r;
+  tracked++;
+  try {
+    await tell({ at: 0, saved: 0, failed: 0, done: false });
+    r = await saveList(list, tabId, (at, saved, failed) => tell({ at, saved, failed, done: false }));
+  } catch (e) {
+    r = { saved: 0, failed: [], error: e.message };  // (it couldn't start: said, not left as saving)
+  } finally {
+    tracked--;
+  }
+  const done = { id, total: list.length, at: list.length, saved: r.saved, failed: r.failed.length, error: r.failed.length ? r.failed[0].error : r.error,
+    done: true, ended: Date.now() };
+  await tell(done);
+  if (!(await popupOpen())) {
+    chrome.notifications?.create(`ml-gallery-page-${id}`, { type: "basic", iconUrl: "icons/icon128.png",
+      title: r.saved ? "Saved for Model Librarian Gallery" : "Didn't save", message: saveStatus(done), priority: r.failed.length ? 1 : 0 });
+  }
+  return r;
+}
+
+// each picture into Downloads\Model Librarian Gallery with its note beside it; step(at, saved, failed) before each after the first
+async function saveList(list, tabId, step = null) {
   await withCharacters(list);
   await setupRules();
   await hush(true);
@@ -385,6 +420,7 @@ async function gallerySave(items, tabId) {
   const failed = [];
   try {
     for (const [i, raw] of list.entries()) {
+      if (i && step) await step(i, saved, failed.length);
       const it = { ...raw, src: fullSize(raw.src) };
       try {
         const held = REFERRED.test(it.src) ? await hold(it.src) : null;  // (Pixiv: fetched with its referrer, then downloaded from here)
@@ -433,9 +469,12 @@ async function saveImage(src, tab) {
   if (tab && tab.id != null) items = await chrome.tabs.sendMessage(tab.id, { type: "galleryItemsFor", src }).catch(() => null);
   if (!Array.isArray(items) || !items.length) items = [{ src, page: tab && tab.url, title: tab && tab.title }];
   const r = await gallerySave(items, tab && tab.id);
+  const unread = items[0].asShown === "unread";  // (a known site's post that couldn't be read: the picture as the page shows it)
   chrome.notifications?.create(`ml-gallery-${Date.now()}`, { type: "basic", iconUrl: "icons/icon128.png",
     title: r.saved ? `Saved for Model Librarian Gallery${r.saved > 1 ? ` (${r.saved})` : ""}` : "Didn't save it",
-    message: r.saved ? `${items[0].artist ? `By ${items[0].artist}. ` : ""}It's in the Gallery's New downloads, ready to file.` : String(r.error || "") });
+    message: !r.saved ? String(r.error || "")
+      : unread ? "As the page shows it (it may be smaller than the original), without its artist or tags: the post couldn't be read. It's in the Gallery's New downloads."
+        : `${items[0].artist ? `By ${items[0].artist}. ` : ""}It's in the Gallery's New downloads, ready to file.` });
 }
 
 // ---------------------------------------------------------------- characters from booru posts
@@ -618,7 +657,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { ok: true, item: out.item, added: out.added };
       }
       case "state": return load();
-      case "gallerySave": return gallerySave(msg.items, fromPage ? sender.tab && sender.tab.id : msg.tabId);
+      case "gallerySave": return gallerySave(msg.items, fromPage ? sender.tab && sender.tab.id : msg.tabId, !fromPage);
       case "charDraft": return charDraft(msg);
       case "charSave": return charSave(msg);
       case "charList": return withComfy((base) => comfy.api(base, "/ext/characters", { timeout: 5000 }));

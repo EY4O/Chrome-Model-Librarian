@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RECIPE_NOTE, booruName, civitaiImage, deviationName, extOf, fileNameFor, fullSize, noteFor, plain, recipeFileName, recipeNote, safeName, siteOf, tweetName } from "../lib/gallery.js";
+import { RECIPE_NOTE, booruName, civitaiImage, deviationName, extOf, fileNameFor, fullSize, noteFor, plain, recipeFileName, recipeNote, safeName, saveStatus, siteOf, tweetName } from "../lib/gallery.js";
 
 test("the sites it knows, by their pages' addresses", () => {
   assert.equal(siteOf("https://www.pixiv.net/en/artworks/12345678"), "pixiv");
   assert.equal(siteOf("https://x.com/someone/status/1"), "x");
   assert.equal(siteOf("https://twitter.com/someone/status/1"), "x");
   assert.equal(siteOf("https://danbooru.donmai.us/posts/7654321"), "danbooru");
+  assert.equal(siteOf("https://safebooru.donmai.us/posts/7654321"), "danbooru", "Danbooru's safe-mode mirror: the same posts");
+  assert.equal(siteOf("https://e926.net/posts/12"), "e621", "and e621's");
+  assert.equal(siteOf("https://safebooru.org/index.php?page=post&s=view&id=5"), "safebooru");
   assert.equal(siteOf("https://konachan.net/post/show/1"), "konachan");
   assert.equal(siteOf("https://pawchive.pw/patreon/user/1/post/2"), "pawchive");
   assert.equal(siteOf("https://example.com/a.png"), null);
@@ -73,4 +76,19 @@ test("a CivitAI image's recipe left for the Gallery", () => {
   assert.equal(n.page, "https://civitai.com/posts/7");
   assert.equal(recipeNote("https://civitai.com/images/5", "https://example.com/").page, "https://civitai.com/images/5", "only CivitAI's pages");
   assert.equal(recipeNote("https://example.com/images/5"), null);
+});
+
+test("how a Save from this page stands: under way, done, and stopped part-way", () => {
+  assert.equal(saveStatus(null), "");
+  assert.equal(saveStatus({ total: 12, at: 0, saved: 0, failed: 0, done: false }), "Saving 1 of 12…");
+  assert.equal(saveStatus({ total: 12, at: 7, saved: 6, failed: 1, done: false }), "Saving 8 of 12…");
+  assert.equal(saveStatus({ total: 3, at: 3, saved: 3, failed: 0, done: true }), "Saved 3. They're in the Gallery's New downloads.");
+  assert.equal(saveStatus({ total: 1, at: 1, saved: 1, failed: 0, done: true }), "Saved 1. It's in the Gallery's New downloads.");
+  assert.equal(saveStatus({ total: 3, at: 3, saved: 2, failed: 1, error: "The site said 403", done: true }),
+    "Saved 2; 1 didn't (The site said 403). They're in the Gallery's New downloads.");
+  assert.equal(saveStatus({ total: 2, at: 2, saved: 0, failed: 2, error: "The site said 403", done: true }), "Didn't save: The site said 403");
+  assert.equal(saveStatus({ total: 2, at: 2, saved: 0, failed: 2, done: true }), "Didn't save: something went wrong");
+  // the browser stopped the extension in the middle: not left as "Saving…" for ever
+  assert.match(saveStatus({ total: 12, at: 4, saved: 4, failed: 0, done: true, stopped: true }), /^Saved 4 of 12, then the browser stopped the extension: save the rest again\./);
+  assert.equal(saveStatus({ total: 12, at: 0, saved: 0, failed: 0, done: true, stopped: true }), "The browser stopped the extension before anything was saved: try again.");
 });

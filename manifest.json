@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Model Librarian",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "One-click downloads from CivitAI and HuggingFace into ComfyUI via Model Librarian, pictures for its Gallery, booru characters.",
   "minimum_chrome_version": "121",
   "icons": {
@@ -93,6 +93,8 @@
         "https://konachan.com/*",
         "https://konachan.net/*",
         "https://e621.net/*",
+        "https://safebooru.donmai.us/*",
+        "https://e926.net/*",
         "https://pawchive.pw/*"
       ],
       "js": [
@@ -135,12 +137,14 @@
         "https://civitai.red/*",
         "https://danbooru.donmai.us/*",
         "https://e621.net/*",
+        "https://e926.net/*",
         "https://gelbooru.com/*",
         "https://huggingface.co/*",
         "https://konachan.com/*",
         "https://konachan.net/*",
         "https://mobile.twitter.com/*",
         "https://pawchive.pw/*",
+        "https://safebooru.donmai.us/*",
         "https://safebooru.org/*",
         "https://twitter.com/*",
         "https://www.civarchive.com/*",
