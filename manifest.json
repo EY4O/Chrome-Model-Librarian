@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Model Librarian",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "One-click downloads from CivitAI and HuggingFace into ComfyUI via Model Librarian, pictures for its Gallery, booru characters.",
   "minimum_chrome_version": "121",
   "icons": {
@@ -27,17 +27,7 @@
     "http://localhost/*",
     "https://civitai.com/*",
     "https://civitai.green/*",
-    "https://civitai.red/*",
-    "https://danbooru.donmai.us/*",
-    "https://gelbooru.com/*",
-    "https://safebooru.org/*",
-    "https://e621.net/*",
-    "https://*.donmai.us/*",
-    "https://*.gelbooru.com/*",
-    "https://e926.net/*",
-    "https://static1.e621.net/*",
-    "https://static1.e926.net/*",
-    "https://i.pximg.net/*"
+    "https://civitai.red/*"
   ],
   "optional_host_permissions": [
     "http://*/*",
@@ -69,44 +59,6 @@
       "js": [
         "content/shared.js",
         "content/sites.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://www.pixiv.net/*",
-        "https://x.com/*",
-        "https://twitter.com/*",
-        "https://mobile.twitter.com/*",
-        "https://www.deviantart.com/*",
-        "https://danbooru.donmai.us/*",
-        "https://gelbooru.com/*",
-        "https://safebooru.org/*",
-        "https://yande.re/*",
-        "https://konachan.com/*",
-        "https://konachan.net/*",
-        "https://e621.net/*",
-        "https://safebooru.donmai.us/*",
-        "https://e926.net/*",
-        "https://pawchive.pw/*"
-      ],
-      "js": [
-        "content/shared.js",
-        "content/gallery.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://danbooru.donmai.us/posts/*",
-        "https://safebooru.donmai.us/posts/*",
-        "https://gelbooru.com/index.php*",
-        "https://safebooru.org/index.php*",
-        "https://e621.net/posts/*",
-        "https://e926.net/posts/*"
-      ],
-      "js": [
-        "content/booru.js"
       ],
       "run_at": "document_idle"
     }

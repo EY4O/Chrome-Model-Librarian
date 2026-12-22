@@ -3,8 +3,11 @@
 // site's reader finds the full picture (not the preview shown), who made it, the post's title and its tags; the
 // service worker saves the picture into Downloads\Model Librarian Gallery with that as a note beside it.
 (() => {
-  if (window.__mlGallery) return;
-  window.__mlGallery = true;
+  // On a site that is turned on this runs on every page and shows the button. On one that is off, the service worker puts
+  // it into the one page the right-click menu or the popup was used on, to read the post there: no button (__mlQuiet).
+  // Put in again when the site is turned on with the page open: the button, then.
+  if (window.__mlGallery) { window.__mlGallery.show?.(); return; }
+  const here = window.__mlGallery = {};
 
   // (which site this is, and the names its pictures are saved under: content/shared.js, which the tests check)
   const { siteOf, booruName, tweetName, deviationName } = MLShared;
@@ -222,6 +225,10 @@
   }
 
   // ---------------------------------------------------------------- the save button on a picture
+  let saveButton = null;
+  here.show = () => { if (!window.__mlQuiet) { saveButton = saveButton || button(); saveButton.on(true); } };
+  function button() {
+  let off = false;
   const box = document.createElement("div");
   // closed: the page's own scripts can't reach the button, so they can't press it
   const root = box.attachShadow({ mode: "closed" });
@@ -271,6 +278,7 @@
   const under = (e) => e.target.closest?.(`img, ${MOVING}`)
     || (e.target !== box && document.querySelector(MOVING) ? document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.matches(MOVING)) : null) || null;
   document.addEventListener("mouseover", (e) => {
+    if (off) return;
     const el = under(e);
     if (el && el === target) return clearTimeout(hideTimer);
     if (el && (el.tagName === "IMG" ? el.naturalWidth : el.getBoundingClientRect().width) >= MIN) {
@@ -305,9 +313,13 @@
     label.textContent = r && r.saved ? (shown ? "Saved as shown" : bare ? "Saved, no details" : r.saved > 1 ? `Saved ${r.saved}` : "Saved ✓") : "Didn't save";
     btn.title = r && r.error ? r.error : shown || bare || TITLE;
   });
+  return { on(yes) { off = !yes; if (off) hide(); } };
+  }
+  here.show();
 
   // ---------------------------------------------------------------- what the right-click menu and the popup ask
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === "siteOff") { if (saveButton && (msg.sites || []).includes(site)) saveButton.on(false); return false; }  // (turned off with this page open)
     if (msg?.type === "galleryItemsFor") {  // the picture or video right-clicked (by its address)
       const img = [...document.images, ...document.querySelectorAll("video")].find((i) => i.src === msg.src || srcOf(i) === msg.src);
       (img ? itemsFor(img) : Promise.resolve([{ src: msg.src, thumb: msg.src, page: location.href, title: document.title }])).then(reply);

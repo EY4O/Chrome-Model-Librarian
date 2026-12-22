@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import shutil
 import time
 import urllib.request
 
@@ -15,6 +16,60 @@ SITES_AT = f"127.0.0.{1 + LANE}"
 M.CDP_PORT += LANE
 M.ML_PORT += LANE
 M.ML = f"http://127.0.0.1:{M.ML_PORT}"
+
+
+# The picture sites are turned on one by one, and only a person can say yes to Chrome's question. What a check can do is
+# what an update from the published version does: that one had them all as host permissions, and Chrome leaves those on.
+# So a suite that needs them starts the browser with staged_ext(), and then updates it with turn_on_all().
+HOSTS_0_10 = ["https://www.pixiv.net/*", "https://x.com/*", "https://twitter.com/*", "https://mobile.twitter.com/*", "https://www.deviantart.com/*", "https://danbooru.donmai.us/*",
+              "https://gelbooru.com/*", "https://safebooru.org/*", "https://yande.re/*", "https://konachan.com/*", "https://konachan.net/*", "https://e621.net/*", "https://*.donmai.us/*",
+              "https://*.gelbooru.com/*", "https://e926.net/*", "https://static1.e621.net/*", "https://static1.e926.net/*", "https://pawchive.pw/*", "https://i.pximg.net/*"]
+
+
+def staged_ext(folder):
+    """A copy of the extension in this folder, its manifest with 0.10.0's version and host permissions. M.EXT is it from here on."""
+    src, M.EXT = M.EXT, os.path.join(folder, "ext")
+    os.makedirs(M.EXT)
+    for f in ("background.js", "popup.html", "popup.css", "popup.js", "offscreen.html", "offscreen.js", "manifest.json"):
+        shutil.copy(os.path.join(src, f), M.EXT)
+    for d in ("content", "lib", "icons"):
+        shutil.copytree(os.path.join(src, d), os.path.join(M.EXT, d))
+    path = os.path.join(M.EXT, "manifest.json")
+    with open(path, encoding="utf-8") as f:
+        now = f.read()
+    was = json.loads(now)
+    was["version"], was["host_permissions"] = "0.10.0", was["host_permissions"] + HOSTS_0_10
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(was, f)
+    staged_ext.now = now
+    return M.EXT
+
+
+async def turn_on_all():
+    """The staged extension updated to the one being checked, with every picture site on. Its worker."""
+    old = await worker()
+    with open(os.path.join(M.EXT, "manifest.json"), "w", encoding="utf-8") as f:
+        f.write(staged_ext.now)
+    ws = await M.websockets.connect(old["webSocketDebuggerUrl"], max_size=None)
+    try:
+        await asyncio.wait_for(M.CDP(ws).js("chrome.runtime.reload()"), 3)
+    except Exception:  # noqa: BLE001 (the worker is gone before it answers)
+        pass
+    finally:
+        await ws.close()
+    want = json.loads(staged_ext.now)["version"]
+    for _ in range(40):
+        await asyncio.sleep(0.25)
+        sw = await worker()
+        ws = await M.websockets.connect(sw["webSocketDebuggerUrl"], max_size=None)
+        try:
+            if await asyncio.wait_for(M.CDP(ws).js("chrome.scripting.getRegisteredContentScripts().then((s) => chrome.runtime.getManifest().version + ' ' + s.length)"), 5) == f"{want} 14":
+                return sw
+        except Exception:  # noqa: BLE001 (the old one, going, or the new one, coming)
+            pass
+        finally:
+            await ws.close()
+    raise RuntimeError("the extension wasn't updated, or its sites aren't on")
 
 
 async def worker(tries=80):
@@ -31,7 +86,7 @@ async def worker(tries=80):
             try:
                 ws = await M.websockets.connect(t["webSocketDebuggerUrl"], max_size=None)
                 try:
-                    if await M.CDP(ws).js("chrome.runtime.getManifest().name") == name:
+                    if await asyncio.wait_for(M.CDP(ws).js("chrome.runtime.getManifest().name"), 5) == name:  # (one still starting may never answer)
                         return t
                 finally:
                     await ws.close()

@@ -1,5 +1,6 @@
 :root { color-scheme: dark; --bg: #16171c; --bg2: #1d1f25; --border: #2f323b; --fg: #e8e8ea; --dim: #9a9aa3; --blue: #2f7cf6; --ok: #3fb950; --warn: #e3b341; --err: #f0727e; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; width: 380px; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
 header img { width: 20px; height: 20px; }
@@ -39,6 +40,12 @@ input[type=radio], input[type=checkbox] { flex: none; margin: 0; }
 .targets label, .check { display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
 .check { margin-top: 6px; }
 .targets .dim { margin-left: auto; }
+
+/* the picture sites, each turned on by itself */
+#sites { padding: 0; border: 0; margin: 8px 0; }
+.here { margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg2); }
+.sites { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; margin: 8px 0; }
+.sites label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
 
 /* Save from this page: the pictures, ticked */
 .pick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: 260px; overflow: auto; margin: 8px 0; }

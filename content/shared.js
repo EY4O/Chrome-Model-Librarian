@@ -1,6 +1,6 @@
 // What the extension's scripts in web pages share. A content script can't import, but it can be given two files:
-// this one is listed before content/civitai.js, content/sites.js and content/gallery.js in the manifest, and the unit
-// tests load this very file (tests/shared.test.mjs), so what they check is what runs in the page.
+// this one is listed before content/civitai.js and content/sites.js in the manifest, and before content/gallery.js in
+// lib/sites.js, and the unit tests load this very file (tests/shared.test.mjs), so what they check is what runs in the page.
 // It only defines things: nothing here looks at the page or talks to the extension until one of those scripts calls it.
 // (Set outright, never "if it isn't there yet": an element of the page named MLShared would pass for it.)
 globalThis.MLShared = (() => {

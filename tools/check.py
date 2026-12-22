@@ -1,4 +1,4 @@
-"""Everything to run before a release: the unit tests, then the three browser suites, side by side.
+"""Everything to run before a release: the unit tests, then the four browser suites, side by side.
 
   python tools/check.py           (--unit: the unit tests only)
 
@@ -8,8 +8,8 @@ only the unit tests on the way: the browser suites need Edge and port 443, so th
 The suites keep their throwaway profile, downloads and certificate in tests/out/tmp (ignored by git), not in the
 system's temp folder. Each runs in a lane of its own (ML_LANE, see tests/e2e_util.py), and what it says is kept in
 tests/out/check-<suite>.log and shown when all are through. Needs what they need: Node 20+, Edge, Python with aiohttp,
-websockets and Pillow, openssl on PATH (Git for Windows), and, for lanes 0 to 2, port 443 free on 127.0.0.1 to .3, and
-8211 to 8213 and 9334 to 9336 on 127.0.0.1.
+websockets and Pillow, openssl on PATH (Git for Windows), and, for lanes 0 to 3, port 443 free on 127.0.0.1 to .4, and
+8211 to 8214 and 9334 to 9337 on 127.0.0.1.
 """
 import os
 import pathlib
@@ -18,8 +18,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SUITES = ["tests/e2e_features.py", "tests/e2e_gallery.py", "tests/e2e_characters.py"]
-# each lane's staged sites, its fake Model Librarian (the pictures suite has none), and its browser's DevTools
+SUITES = ["tests/e2e_features.py", "tests/e2e_gallery.py", "tests/e2e_characters.py", "tests/e2e_sites.py"]
+# each lane's staged sites, its fake Model Librarian (the pictures and sites suites have none), and its browser's DevTools
 PORTS = [at for n in range(len(SUITES)) for at in ((f"127.0.0.{1 + n}", 443), ("127.0.0.1", 8211 + n), ("127.0.0.1", 9334 + n))]
 
 

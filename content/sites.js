@@ -247,6 +247,13 @@
     if (!a || picked) return false;
     try { return a.matches(":open"); } catch { return true; }  // (a browser from before :open: open for as long as it has the focus)
   };
+  // The same for a button being pressed: a redraw between the press and the release would put a new button under the
+  // mouse, and the click would be lost. (Two seconds at most: a release outside the window is never heard of.)
+  let pressed = 0;
+  root.addEventListener("pointerdown", (e) => { if (e.button === 0 && e.target.tagName !== "SELECT") pressed = Date.now(); }, true);
+  root.addEventListener("click", () => { pressed = 0; }, true);  // (before the button's own answer to it, which draws at once)
+  for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => setTimeout(() => { pressed = 0; }), true);
+  const pressing = () => Date.now() - pressed < 2000;
   function place(panel) {
     const list = focusedList();
     const twin = list && list.dataset.list ? panel.querySelector(`select[data-list="${list.dataset.list}"]`) : null;
@@ -267,7 +274,7 @@
 
   let drawn = null;  // the page the open panel last showed: while it's still that, it stays scrolled where it was
   function render() {
-    if (listOpen()) { held = held || setTimeout(() => { held = null; render(); }, 300); return; }
+    if (listOpen() || pressing()) { held = held || setTimeout(() => { held = null; render(); }, 300); return; }
     // (the panel is drawn again on every step of a download: without this it would jump back to its top each time)
     const was = wrap.querySelector(".panel");
     const top = was && drawn === s.key ? was.scrollTop : 0;

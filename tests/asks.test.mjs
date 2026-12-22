@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ASKS, askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "../lib/asks.js";
+import { SITES, scriptsOf } from "../lib/sites.js";
 
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-const mayAsk = askTable(manifest.content_scripts);
+const scripts = [...manifest.content_scripts, ...SITES.flatMap(scriptsOf)];  // (as the service worker has them)
+const mayAsk = askTable(scripts);
 const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 
 test("a script in a page asks only for what its own panel there does", () => {
@@ -21,7 +23,7 @@ test("a script in a page asks only for what its own panel there does", () => {
   assert.equal(mayAsk("https://huggingface.co/a/b/blob/main/x.safetensors", "getUpdate"), false);
   assert.equal(mayAsk("https://www.pixiv.net/artworks/1", "charSave"), false, "Pixiv posts have no characters to read");
   // the popup's own: never a page's
-  for (const type of ["settings", "clear", "remove", "scan", "galleryPage", "cancel", "state", "pump"]) {
+  for (const type of ["settings", "clear", "remove", "scan", "galleryPage", "cancel", "state", "pump", "siteOn", "siteOff"]) {
     for (const url of ["https://civitai.com/models/1", "https://huggingface.co/a/b/blob/main/x.safetensors", "https://danbooru.donmai.us/posts/1"]) {
       assert.equal(mayAsk(url, type), false, `${type} from ${url}`);
     }
@@ -55,7 +57,7 @@ test("the table is what the scripts send: every message of a script is listed, a
   for (const [file, asks] of Object.entries(ASKS)) {
     const sent = new Set([...src(file).matchAll(/\btype: "([A-Za-z]+)"/g)].map((m) => m[1]).filter((t) => !["checkbox", "radio"].includes(t)));  // (those: inputs)
     assert.deepEqual([...sent].sort(), [...asks].sort(), file);
-    assert.ok(manifest.content_scripts.some((cs) => cs.js.includes(file)), `${file} is in the manifest`);
+    assert.ok(scripts.some((cs) => cs.js.includes(file)), `${file} is put on a site`);
   }
   // and every one of them is a message the service worker answers
   const answered = new Set([...src("background.js").matchAll(/case "([A-Za-z]+)":/g)].map((m) => m[1]));

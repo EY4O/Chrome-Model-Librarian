@@ -5,13 +5,14 @@ import { readFileSync } from "node:fs";
 import "../content/shared.js";
 import * as Q from "../lib/queue.js";
 import { fmtSize } from "../lib/civitai.js";
+import { SITES, scriptsOf } from "../lib/sites.js";
 
 const S = globalThis.MLShared;
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
 const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 
 test("every script that uses the shared code is given it first", () => {
-  for (const cs of manifest.content_scripts) {
+  for (const cs of [...manifest.content_scripts, ...SITES.flatMap(scriptsOf)]) {
     const uses = cs.js.filter((f) => f !== "content/shared.js" && /\bMLShared\b/.test(src(f)));
     if (uses.length) assert.equal(cs.js[0], "content/shared.js", `${uses} need content/shared.js before them`);
     else assert.ok(!cs.js.includes("content/shared.js"), `${cs.js} don't use it`);
@@ -55,8 +56,9 @@ test("the picture sites it reads, by their pages' addresses", () => {
   assert.equal(S.siteOf("https://www.pixiv.net./en/artworks/1"), "pixiv");
   assert.equal(S.siteOf("https://example.com/a.png"), null);
   assert.equal(S.siteOf("not an address"), null);
-  // the Save button's script is on exactly these sites: every one the manifest puts it on is read, and none is missing
-  const on = manifest.content_scripts.find((cs) => cs.js.includes("content/gallery.js")).matches.map((m) => new URL(m.replace(/\*$/, "")).hostname).sort();
+  // the Save button's script is on exactly these sites: every one that can be turned on is read, and none is missing
+  assert.deepEqual(SITES.map((s) => s.key).sort(), Object.keys(S.SITES).sort());
+  const on = SITES.flatMap(scriptsOf).filter((cs) => cs.js.includes("content/gallery.js")).flatMap((cs) => cs.matches).map((m) => new URL(m.replace(/\*$/, "")).hostname).sort();
   assert.deepEqual(on, Object.values(S.SITES).flat().sort());
 });
 

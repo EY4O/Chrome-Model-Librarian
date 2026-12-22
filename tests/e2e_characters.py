@@ -32,7 +32,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import R, ROOTS, SITES_AT, open_panel, own, worker  # noqa: E402
+from e2e_util import R, ROOTS, SITES_AT, open_panel, own, staged_ext, turn_on_all  # noqa: E402
 
 HOSTS = ["danbooru.donmai.us", "cdn.donmai.us", "gelbooru.com", "img3.gelbooru.com", "civitai.com"]
 LORA_MODEL = {"id": 5001, "name": "Aurelia (Lighthouse Tales)", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -133,6 +133,7 @@ async def run(check, downloads):
     os.makedirs(os.path.join(profile, "Default"))
     with open(os.path.join(profile, "Default", "Preferences"), "w") as f:
         json.dump({"download": {"default_directory": downloads, "prompt_for_download": False}, "savefile": {"default_directory": downloads}}, f)
+    staged_ext(profile)
     rules = ", ".join(f"MAP {h} {SITES_AT}" for h in HOSTS)
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
@@ -153,7 +154,7 @@ async def run(check, downloads):
         await own(c).js(f"{PANEL}.querySelector({json.dumps(selector)}).click()")
 
     try:
-        sw = await worker()
+        sw = await turn_on_all()
         ext_id = sw["url"].split("/")[2]
         pws, pop = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
         await pop.wait("document.readyState === 'complete'", 10)

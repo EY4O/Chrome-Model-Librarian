@@ -2,6 +2,7 @@
 import { fmtSize } from "./lib/civitai.js";
 import { ML_PAGE, howToGet, isLoopback, normalizeBase, originPattern } from "./lib/comfy.js";
 import { saveStatus } from "./lib/gallery.js";
+import { SITES, originsOf, siteAt } from "./lib/sites.js";
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -100,6 +101,39 @@ async function drawLater() {
 async function refresh() { const st = await send({ type: "state" }); if (st && st.conn) render(st); drawLater(); drawSave(); }
 async function check() { const st = await send({ type: "pump" }); if (st && st.conn) render(st); else refresh(); }
 
+// ---------------------------------------------------------------- the picture sites, each turned on by itself (lib/sites.js)
+// What is on is what Chrome says. Chrome's question may close this popup: the service worker hears of the answer
+// itself, and does the rest.
+async function drawSites() {
+  const has = await Promise.all(SITES.map((s) => chrome.permissions.contains({ origins: originsOf(s) }).catch(() => false)));
+  const on = SITES.filter((_, i) => has[i]);
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const here = siteAt((tab && tab.url) || "");
+  $("sitesOn").textContent = on.length === SITES.length ? "Save button on picture sites: all on" : on.length ? `Save button on ${on.map((s) => s.name).join(", ")}` : "Save button on picture sites: none on yet";
+  $("siteList").replaceChildren(...SITES.map((s) => h("label", { title: s.on.map((p) => p.split("/")[2]).join(", ") },
+    h("input", { type: "checkbox", "data-site": s.key, checked: on.includes(s), onchange: (e) => (e.target.checked ? turnOn([s]) : turnOff(s)) }), s.name)));
+  $("sitesAll").hidden = on.length === SITES.length;
+  $("siteHere").hidden = !here || on.includes(here);
+  if (here) $("siteHere").replaceChildren(h("span", null, `The Save button is off on ${here.name}.`), h("span", { class: "spacer" }),
+    h("button", { class: "small", onclick: () => turnOn([here]) }, "Turn it on"));
+}
+// (Chrome is asked first thing: it only takes the question from a click)
+async function turnOn(sites) {
+  const asked = chrome.permissions.request({ origins: [...new Set(sites.flatMap(originsOf))] });
+  const ok = await asked.catch((e) => { console.warn("Model Librarian:", e); return false; });
+  if (ok) await send({ type: "siteOn", sites: sites.map((s) => s.key) });
+  $("siteMsg").textContent = ok ? "" : "Not allowed in Chrome, so nothing was turned on.";
+  drawSites();
+}
+async function turnOff(site) {
+  const r = await send({ type: "siteOff", site: site.key });
+  $("siteMsg").textContent = r && (r.on || []).includes(site.key) ? `Chrome lets the extension into every site: change that in its settings to turn ${site.name} off.` : (r && r.error) || "";
+  drawSites();
+}
+$("sitesAll").onclick = () => turnOn(SITES);
+chrome.permissions.onAdded.addListener(drawSites);
+chrome.permissions.onRemoved.addListener(drawSites);
+
 // ---------------------------------------------------------------- Save from this page (for Model Librarian Gallery)
 // the post's pictures (a known site: full size, with the artist) or the page's big pictures, all ticked: untick, then save
 let picks = [];
@@ -169,3 +203,4 @@ chrome.storage.onChanged.addListener((_c, area) => { if (area === "local") refre
 refresh();
 check();
 scan();
+drawSites();

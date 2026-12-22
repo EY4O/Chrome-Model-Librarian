@@ -4,8 +4,8 @@
 // ComfyUI isn't running. A picture saved from the post offers the characters in it you don't have yet. The service
 // worker reads the post and Danbooru (lib/booru.js); a Gelbooru-style page sends the tag groups it shows.
 (() => {
-  if (window.__mlCharacters) return;
-  window.__mlCharacters = true;
+  if (window.__mlCharacters) { window.__mlCharacters.show?.(); return; }  // (put in again: the site was turned on with the page open)
+  const here = window.__mlCharacters = {};
   const host = location.hostname.replace(/^www\./, "");
   const donmai = /(^|\.)donmai\.us$/.test(host);
   const e621 = /^(e621|e926)\.net$/.test(host);
@@ -339,9 +339,12 @@
     }
   }
   addButtons();
+  here.show = addButtons;
+  const SITE = donmai ? "danbooru" : e621 ? "e621" : /(^|\.)gelbooru\.com$/.test(host) ? "gelbooru" : "safebooru";  // (as lib/sites.js names them)
 
   // the right-click menu's "Add characters from this post" (when the page's tag list isn't one this knows)
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === "siteOff" && (msg.sites || []).includes(SITE)) for (const b of document.querySelectorAll(".ml-char-add")) b.remove();  // (turned off with this page open)
     if (msg?.type === "charOpen") { open(null); reply({ ok: true }); }
     if (msg?.type === "charOffer" && Array.isArray(msg.tags) && msg.tags.length) { showOffer(msg.tags.map(String).slice(0, 12), msg.live !== false); reply({ ok: true }); }
     return false;

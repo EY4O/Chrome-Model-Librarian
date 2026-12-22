@@ -8,6 +8,7 @@ import { fetchImage, fetchModel, normalizeModel } from "./lib/civitai.js";
 import { assess, recommend, gpuName, needsTextEncoder, textEncoderOf } from "./lib/fit.js";
 import { FOLDER, NOTE, civitaiImage, civitaiItem, civitaiPicture, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus, withExt } from "./lib/gallery.js";
 import { EXT, MIME, parametersText } from "./lib/embed.js";
+import { POSTS, SITES, grantedOf, originsOf, scriptChanges, scriptsOf, siteAt } from "./lib/sites.js";
 import * as B from "./lib/booru.js";
 import { askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "./lib/asks.js";
 
@@ -497,6 +498,7 @@ async function saveList(list, tabId, step = null) {
       try {
         let held = null, name = fileNameFor(it, list.length > 1 && !it.name ? i : 0);
         if (REFERRED.test(it.src)) {  // (Pixiv: fetched with its referrer, then downloaded from here; an animation is made one file on the way)
+          if (!(await isOn(PIXIV))) throw new Error(PIXIV.needed);
           const r = await hold(it.src, Array.isArray(it.frames) ? { frames: it.frames.slice(0, 1000) } : {});
           held = r.url;
           name = withExt(name, r.ext);
@@ -538,8 +540,10 @@ async function saveList(list, tabId, step = null) {
 // The pictures of the page in the tab: a known site's reader says (the post's pictures, full size, with their artist);
 // elsewhere, the big pictures on the page (the popup asks, so the tab can be read: activeTab).
 async function galleryPage(tabId) {
+  const site = siteAt((await chrome.tabs.get(tabId).catch(() => null))?.url);
+  if (site && site.needed && !(await isOn(site))) return { items: [], known: true, error: site.needed };
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { type: "galleryPage" });
+    const r = await askReader(tabId, site, { type: "galleryPage" });
     if (r && r.items && r.items.length) return r;
     if (r && r.cant) return { items: [], known: true, error: r.cant };
   } catch {} // no reader on this page
@@ -558,7 +562,7 @@ async function galleryPage(tabId) {
 // a picture or video right-clicked: what the site's reader knows of it, else itself and its page
 async function saveImage(src, tab, video = false) {
   let items = null;
-  if (tab && tab.id != null) items = await chrome.tabs.sendMessage(tab.id, { type: "galleryItemsFor", src }).catch(() => null);
+  if (tab && tab.id != null) items = await askReader(tab.id, siteAt(tab.url), { type: "galleryItemsFor", src }).catch(() => null);
   if (!Array.isArray(items) || !items.length) items = [{ src, page: tab && tab.url, title: tab && tab.title }];
   if (video) items = items.map((it) => ({ ext: ".mp4", ...it }));  // (for an address that doesn't say what the file is)
   const cant = items[0].cant || (video && !/^https?:/.test(String(items[0].src || "")) ? "This site plays the video in pieces and gives no file of it, so it can't be saved." : "");
@@ -577,8 +581,6 @@ async function saveImage(src, tab, video = false) {
 // "+ Character" on a post (content/booru.js): the post and each character's usual look are read here (lib/booru.js), the
 // page's panel sorts them, and each is filed into Model Librarian's character list (1.24.0+). When ComfyUI isn't running,
 // or its Model Librarian is older, it's left in Downloads\Model Librarian Gallery instead, for the Gallery to file.
-const CHAR_POSTS = ["https://danbooru.donmai.us/posts/*", "https://safebooru.donmai.us/posts/*", "https://e621.net/posts/*", "https://e926.net/posts/*",
-  "https://gelbooru.com/index.php*", "https://safebooru.org/index.php*"];
 const E_SITES = ["e621", "e926"];
 const LOOKS_ASKED = 6;   // characters of one post whose look is asked of Danbooru
 const LOOKS_KEPT = 300;  // looks remembered (each for a week)
@@ -711,7 +713,8 @@ async function charSave(msg) {
 // ---------------------------------------------------------------- messages from the page and the popup
 // The popup may ask anything. A script of the extension in a web page asks only for what its own panel there does
 // (lib/asks.js): the settings, the list's Remove and Clear, and anything another site's panel does aren't a page's to ask.
-const mayAsk = askTable(chrome.runtime.getManifest().content_scripts || []);
+// On the sites turned on from the popup (lib/sites.js) the script may ask only while its site is on.
+const mayAsk = askTable([...(chrome.runtime.getManifest().content_scripts || []), ...SITES.flatMap(scriptsOf)]);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== chrome.runtime.id || (msg && msg.target === "offscreen")) return false;
   // the extension's own pages (the popup, even opened in a tab) vs. its scripts running inside web pages
@@ -721,8 +724,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const no = queueable(msg.item);
     if (no) { reply({ error: no }); return false; }
   }
+  const site = fromPage ? siteAt(sender.url) : null;
   (async () => {
+    if (site && !(await isOn(site))) return { error: `${site.name} is turned off: turn it on in the extension's popup.` };
     switch (msg && msg.type) {
+      case "siteOn": return sitesTurnedOn(SITES.filter((s) => (msg.sites || []).includes(s.key)));  // (the popup asked Chrome for them, in the click)
+      case "siteOff": return turnOff(SITES.find((s) => s.key === msg.site));
       case "model": return modelInfo(msg.page);
       case "companions": return companions(msg.baseModel, msg.fileName);
       case "recipe": return withComfy((base) => comfy.api(base, "/recipe/analyze", { method: "POST", body: { url: msg.url }, timeout: 60000 }));
@@ -860,7 +867,7 @@ function setupMenu() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: "ml-download", title: "Download with Model Librarian", contexts: ["link"], targetUrlPatterns: LINKS });
     chrome.contextMenus.create({ id: "ml-gallery", title: "Save to Model Librarian Gallery", contexts: ["image", "video"] });
-    chrome.contextMenus.create({ id: "ml-characters", title: "Add characters from this post", contexts: ["page"], documentUrlPatterns: CHAR_POSTS });
+    chrome.contextMenus.create({ id: "ml-characters", title: "Add characters from this post", contexts: ["page"], documentUrlPatterns: POSTS });
   });
 }
 
@@ -883,9 +890,97 @@ async function downloadLink(url) {
 }
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "ml-download" && info.linkUrl) downloadLink(info.linkUrl);
-  if (info.menuItemId === "ml-gallery" && info.srcUrl) saveImage(info.srcUrl, tab, info.mediaType === "video");
-  if (info.menuItemId === "ml-characters" && tab && tab.id != null) openCharacters(tab, info.pageUrl || tab.url);
+  // + Character, and any save from Pixiv, need the site turned on: Chrome is asked right here, in the click (it asks
+  // nobody when the site is on already). Everywhere else the click itself lets the extension into this one page.
+  const site = siteAt(info.pageUrl || (tab && tab.url));
+  const allowed = (needed) => (site && needed ? chrome.permissions.request({ origins: originsOf(site) }).catch(() => isOn(site)) : Promise.resolve(true));
+  const refused = (title, message) => chrome.notifications?.create(`ml-site-${Date.now()}`, { type: "basic", iconUrl: "icons/icon128.png", title, message });
+  if (info.menuItemId === "ml-gallery" && info.srcUrl) {
+    allowed(site && site.needed).then((ok) => (ok ? saveImage(info.srcUrl, tab && { ...tab, url: tab.url || info.pageUrl }, info.mediaType === "video") : refused("Not saved", site.needed)));
+  }
+  if (info.menuItemId === "ml-characters" && tab && tab.id != null) {
+    allowed(true).then((ok) => (ok ? openCharacters(tab, info.pageUrl || tab.url) : refused("Add characters", `${site.name} is turned off: turn it on in the extension's popup.`)));
+  }
 });
+
+// ---------------------------------------------------------------- the picture sites, each turned on from the popup
+// (lib/sites.js) What is on is what Chrome says the extension may read. The scripts registered are made to match it
+// when this worker starts (an update forgets them), and whenever a site is turned on or off, here or in Chrome's own
+// settings; one that goes on or off also does in its pages already open.
+const PIXIV = SITES.find((s) => s.key === "pixiv");
+const isOn = (site) => chrome.permissions.contains({ origins: originsOf(site) }).catch(() => false);
+async function sitesOn() {
+  const on = await Promise.all(SITES.map(isOn));
+  return SITES.filter((_, i) => on[i]);
+}
+let syncing = Promise.resolve();
+function syncSites() {
+  syncing = syncing.catch(() => {}).then(async () => {
+    const on = await sitesOn();
+    const { remove, add } = scriptChanges(on.map((s) => s.key), await chrome.scripting.getRegisteredContentScripts());
+    if (remove.length) await chrome.scripting.unregisterContentScripts({ ids: remove });
+    if (add.length) await chrome.scripting.registerContentScripts(add);
+    return on;
+  });
+  return syncing;
+}
+
+const READER = ["content/shared.js", "content/gallery.js"];
+async function putReader(tabId, quiet) {
+  await chrome.scripting.executeScript({ target: { tabId }, func: (q) => { window.__mlQuiet = q; }, args: [quiet] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: READER });
+}
+// what the site's reader says of the page in a tab. Not there (its site is off, or the page was open before it was turned
+// on): put into this page, without the Save button when the site is off. The click on the menu or the popup is what
+// lets the extension into the page then (activeTab).
+async function askReader(tabId, site, msg) {
+  try { return await chrome.tabs.sendMessage(tabId, msg); }
+  catch (e) {
+    if (!site) throw e;
+    await putReader(tabId, !(await isOn(site)));
+    return chrome.tabs.sendMessage(tabId, msg);
+  }
+}
+
+async function sitesTurnedOn(sites) {
+  const on = await syncSites();
+  for (const s of sites.filter((x) => on.includes(x))) {
+    for (const t of await chrome.tabs.query({ url: s.on }).catch(() => [])) await putReader(t.id, false).catch(() => {});  // (a tab that can't be reached: when it's loaded next)
+    for (const t of s.posts ? await chrome.tabs.query({ url: s.posts }).catch(() => []) : []) {
+      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content/booru.js"] }).catch(() => {});
+    }
+  }
+  return { on: on.map((s) => s.key) };
+}
+
+async function sitesTurnedOff() {
+  const on = await syncSites();
+  const sites = SITES.filter((s) => !on.includes(s)).map((s) => s.key);
+  for (const t of await chrome.tabs.query({}).catch(() => [])) chrome.tabs.sendMessage(t.id, { type: "siteOff", sites }).catch(() => {});
+  return { on: on.map((s) => s.key) };
+}
+
+async function turnOff(site) {
+  if (!site) return { error: "Not a site" };
+  const { origins = [] } = await chrome.permissions.getAll();
+  const its = grantedOf(site, origins);
+  if (its.length) await chrome.permissions.remove({ origins: its });
+  return sitesTurnedOff();
+}
+
+syncSites().catch((e) => console.warn("Model Librarian: couldn't set the picture sites' scripts", e));
+chrome.permissions.onAdded.addListener((p) => { sitesTurnedOn(SITES.filter((s) => grantedOf(s, p.origins).length)).catch(() => {}); });
+chrome.permissions.onRemoved.addListener(() => { sitesTurnedOff().catch(() => {}); });
+
+// From a version that had the picture sites from the start: Chrome leaves on the ones it had as host permissions. If
+// any went off with the update, that is said once: their Save buttons would only seem to have gone.
+async function sayWhatWentOff(previous) {
+  if (!previous || previous.localeCompare("0.14.0", undefined, { numeric: true }) >= 0) return;
+  const on = await syncSites();
+  if (on.length === SITES.length) return;
+  chrome.notifications?.create("ml-sites", { type: "basic", iconUrl: "icons/icon128.png", title: "Picture sites are now turned on one by one",
+    message: "To have the Save button back on Pixiv, X and the others you use, turn them on in the extension's popup." });
+}
 
 // "Add characters from this post": the page's panel; in a tab opened before the extension was (re)loaded, its script is
 // put in first. A page that isn't a post (Gelbooru's lists share its post pages' address) is told so.
@@ -903,7 +998,12 @@ async function openCharacters(tab, url) {
 }
 
 // ---------------------------------------------------------------- wake-ups
-chrome.runtime.onInstalled.addListener(() => { setupRules(); setupMenu(); pump(); });
+chrome.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
+  setupRules();
+  setupMenu();
+  pump();
+  if (reason === "update") sayWhatWentOff(previousVersion).catch(() => {});
+});
 chrome.runtime.onStartup.addListener(() => { setupRules(); setupMenu(); pump(); });
 chrome.alarms.create("pump", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "pump") pump(); });

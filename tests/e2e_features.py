@@ -406,7 +406,14 @@ async def run(check):
         check("NVFP4" in picked and "nvfp4" in shown and "int4" not in shown, f"the version list, changed from the keyboard: the files follow at once ({picked!r}: {shown})")
         check(await x.js(f"{R}.activeElement === {lst} && {lst}.__mine === true"), "  the list keeps the focus (it is still the same list: the arrow keys go on working)")
         before = {i["key"] for i in await pop.js(queue)}
-        await x.press(f"{R}.querySelector('.file button.dl')")
+        # (the panel is drawn again between the press and the release: the click still counts)
+        at = f"{R}.querySelector('.file button.dl')"
+        px, py = await x.js(f"(() => {{ const e = {at}; e.scrollIntoView({{ block: 'nearest' }}); e.__mine = true; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()")
+        await c.call("Input.dispatchMouseEvent", type="mousePressed", x=px, y=py, button="left", clickCount=1)
+        await pop.js("chrome.storage.local.get('conn').then(({ conn }) => chrome.storage.local.set({ conn: { ...conn, asked: Date.now() } })).then(() => 1)")
+        await asyncio.sleep(0.5)
+        check(await x.js(f"{at}.__mine === true"), "  a redraw waits while a button is being pressed")
+        await c.call("Input.dispatchMouseEvent", type="mouseReleased", x=px, y=py, button="left", clickCount=1)
         for _ in range(20):
             new = [i for i in await pop.js(queue) if i["key"] not in before and i.get("kind") != "companion"]
             if new:

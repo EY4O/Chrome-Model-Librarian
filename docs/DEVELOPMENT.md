@@ -6,7 +6,7 @@
 |---|---|
 | `manifest.json` | Manifest V3. Bump `version` on every change. |
 | `background.js` | Service worker: the queue, finding ComfyUI, sending downloads, following progress, the `Origin` header rule. |
-| `content/shared.js` | What the scripts in web pages share: the panels' building blocks, the download list's keys, which page this is, HuggingFace's addresses, file lists and folder guesses, the names pictures are saved under. Content scripts can't import modules, so the manifest lists it before `civitai.js`, `sites.js` and `gallery.js`; the unit tests load this very file (tested). |
+| `content/shared.js` | What the scripts in web pages share: the panels' building blocks, the download list's keys, which page this is, HuggingFace's addresses, file lists and folder guesses, the names pictures are saved under. Content scripts can't import modules, so the manifest lists it before `civitai.js` and `sites.js`, and `lib/sites.js` before `gallery.js`; the unit tests load this very file (tested). |
 | `content/sites.js` | The panel on HuggingFace file pages, HuggingFace repository pages (every model file, from HuggingFace's own file list) and CivArchive pages. |
 | `content/civitai.js` | The panel on CivitAI model, collection, image and post pages (it lives in a closed shadow root, out of the page's reach). |
 | `popup.html/js/css` | Toolbar popup: connection, queue, ComfyUI address. |
@@ -16,18 +16,19 @@
 | `lib/comfy.js` | Talking to Model Librarian: direct, or through an open ComfyUI tab (tested). |
 | `lib/gallery.js` | Saving pictures for Model Librarian Gallery: names, full-size addresses, the `.mlg.json` note, a CivitAI image as a picture to save (tested). |
 | `lib/embed.js` | A picture's own generation data: whether a file carries any (PNG text, EXIF in a JPEG or WebP), writing A1111's text into a PNG or JPEG that has none, and CivitAI's data as that text (tested). What it writes is what Model Librarian Gallery reads (`mlgallery/meta/imagemeta.py` there): a change to either is worth checking against the other. |
-| `lib/asks.js` | Who may ask the service worker what: each content script's messages, allowed only from the pages the manifest puts that script on, and what a page's script may hand over (tested). |
+| `lib/sites.js` | The picture sites, each turned on by itself (0.14.0): what Chrome is asked for, the scripts registered for it, and what to give back when it is turned off (tested). |
+| `lib/asks.js` | Who may ask the service worker what: each content script's messages, allowed only from the pages that script is put on, and what a page's script may hand over (tested). |
 | `lib/booru.js` | Characters from booru posts (Prompto's import): reading a post, a character's look from Danbooru's related tags, sorting tags, what's filed into Model Librarian's `characters.json` (its `smf/charstore.py` says what it takes) and the `.mlchar.json` left for the Gallery (tested). |
 | `content/booru.js` | **+ Character** beside a post's character tags and the panel that sorts them. |
 | `content/gallery.js` | On the sites it knows: the **Save** button on pictures, and each site's reader (the post's full pictures, artist, title, tags) for it, the right-click menu and the popup. |
 | `lib/ugoira.js` | A Pixiv animation as one file: reading the zip of its frames, and putting frames that are each a WebP into one animated WebP (tested). |
 | `offscreen.html/js` | Holds a Pixiv original (fetched with Pixiv as the referrer) as a `blob:` URL for `chrome.downloads`, which can't send a referrer. Reads a CivitAI picture before it is handed on: its kind comes from the file, and `lib/embed.js` gives it CivitAI's generation data when it has none. Makes a Pixiv animation one animated WebP (`lib/ugoira.js`; the browser decodes and encodes the frames). |
 | `tools/make_icons.py` | Toolbar icons from `docs/images/icon.png`. |
-| `tools/check.py` | The check before a release: the unit tests, then the three browser suites, side by side. |
+| `tools/check.py` | The check before a release: the unit tests, then the four browser suites, side by side. |
 | `tools/package.py` | Builds the ZIP the store gets (`dist/model-librarian-<version>.zip`). |
 | `tools/store_publish.py` | Uploads that ZIP to the Chrome Web Store and submits it (run by `.github/workflows/store.yml`). |
 | `tests/*.test.mjs` | The unit tests (`node --test`). |
-| `tests/e2e_*.py`, `tests/e2e_util.py` | The three browser suites and what they share (see Tests). |
+| `tests/e2e_*.py`, `tests/e2e_util.py` | The four browser suites and what they share (see Tests). |
 | `tools/media/make_media.py` | README screenshots on staged pages (see below). |
 
 ## Model Librarian's side
@@ -70,9 +71,13 @@ Node 20+. The tests cover the queue and the collections waiting their turn, Civi
 
 `python tests/e2e_features.py` runs the extension in headless Edge on the staged pages below (sample CivitAI pages and a recording sample Model Librarian; never real sites): the **↑ Get update** badge (and the lookup through Model Librarian when CivitAI's public API won't show a model), the card badges (a page sitting still isn't searched again; a card added or reused gets its badge), a collection's background job (and a second collection waiting its turn behind it), a page's script asking only for what its own panel does, the open panel staying where it was scrolled when a download's progress draws it again, the panel's **Get the missing ones** box being kept, a HuggingFace repository's model files (both pages of HuggingFace's list, the one in the library marked, nothing asked before the panel is opened, one file's folder changed and queued), the version list and HuggingFace's folder list changed from the keyboard (the panel follows, the list keeps the focus, the next click counts, and an open list isn't closed by a redraw), a CivArchive page with CivArchive turned off in Model Librarian, a download cancelled while it was being handed to Model Librarian (it stays cancelled, and is stopped there), the popup's Cancel and Retry in Model Librarian, the right-click menu, and the popup saying where Model Librarian comes from when ComfyUI answers without it or with one too old. It needs what `make_media.py` needs.
 
-The three suites share `tests/e2e_util.py`: it finds the extension's own service worker by its name (a browser's built-in extensions can have a `background.js` too, as Edge 159 does), closes the popup's page, and reaches the extension's own world in a page. The panels and the Save button sit in closed shadow roots, so that a script on the site can't read them or press their buttons; the suites look at them from that world (`Own`), where `chrome.dom.openOrClosedShadowRoot` opens them, and check from the page's side that they are closed. They keep their throwaway profile, downloads and certificate in the temp folder: point `TMP`/`TEMP` somewhere (`tests/out/` is ignored by git) to keep them out of the system's.
+`python tests/e2e_sites.py` turns the picture sites off and on: what an update from 0.10.0 leaves on, a site turned off with its page open, all of them off as after installing, and **Save from this page** on a site that is off, from a click on the toolbar button (DevTools' `Extensions.triggerAction`). Only a person can answer Chrome's question, so that is stood in for.
 
-`python tools/check.py` runs the unit tests and then the three suites side by side (about a minute), with the temp folder set to `tests/out/tmp`. Each suite has a lane of its own (`ML_LANE`, `tests/e2e_util.py`): the staged sites on 127.0.0.1, .2 or .3, port 443, and its own port for the fake Model Librarian (8211 to 8213) and for DevTools (9334 to 9336). What each says is kept in `tests/out/check-<suite>.log`. A suite run by itself is in lane 0. It is the check before a release (see Releasing).
+What is on is what `chrome.permissions` says, kept nowhere else. Measured in Edge: hosts an older version had under `host_permissions` stay granted when an update makes them optional; hosts that were only in `content_scripts` don't. The published 0.10.0 had them all as host permissions. The pictures and characters suites use that to have the sites on (`staged_ext`, `turn_on_all`): they load a copy with 0.10.0's hosts and update it.
+
+The four suites share `tests/e2e_util.py`: it finds the extension's own service worker by its name (a browser's built-in extensions can have a `background.js` too, as Edge 159 does), closes the popup's page, and reaches the extension's own world in a page. The panels and the Save button sit in closed shadow roots, so that a script on the site can't read them or press their buttons; the suites look at them from that world (`Own`), where `chrome.dom.openOrClosedShadowRoot` opens them, and check from the page's side that they are closed. They keep their throwaway profile, downloads and certificate in the temp folder: point `TMP`/`TEMP` somewhere (`tests/out/` is ignored by git) to keep them out of the system's.
+
+`python tools/check.py` runs the unit tests and then the four suites side by side (about a minute), with the temp folder set to `tests/out/tmp`. Each suite has a lane of its own (`ML_LANE`, `tests/e2e_util.py`): the staged sites on 127.0.0.1 to .4, port 443, and its own port for the fake Model Librarian (8211 to 8214) and for DevTools (9334 to 9337). What each says is kept in `tests/out/check-<suite>.log`. A suite run by itself is in lane 0. It is the check before a release (see Releasing).
 
 `python tests/e2e_characters.py` runs **+ Character** in headless Edge on staged Danbooru and Gelbooru posts with a made-up character and a fake Model Librarian: the button, the panel's sort, a tag moved, Save (with the post's small picture), a character you have offered as an outfit, the `.mlchar.json` left for the Gallery when ComfyUI isn't running (and, with Model-Librarian-Gallery beside this repo, the Gallery filing it into a made-up data folder), **Link to a character** on a staged CivitAI LoRA page you have (sent to Model Librarian by its file), and the right-click menu. `ML_E2E_SHOTS=<folder>` also saves a screenshot of the panel.
 
@@ -88,7 +93,7 @@ Writes `docs/images/*.png` (except the icon) from staged pages: a local HTTPS se
 
 **A push to `main` that changes `version` in `manifest.json` submits that version to the Chrome Web Store for review** (`.github/workflows/store.yml`; `store/LISTING.md` → Publishing from GitHub has the setup). GitHub runs only the unit tests on the way, so before the push:
 
-1. `python tools/check.py`: the unit tests and the three browser suites. All of it passes.
+1. `python tools/check.py`: the unit tests and the four browser suites. All of it passes.
 2. Bump `version` in `manifest.json` and commit, one commit per release.
 3. Push. The workflow uploads the ZIP, submits it, and tags the commit `v<version>`: the tags say which commit each store version is.
 

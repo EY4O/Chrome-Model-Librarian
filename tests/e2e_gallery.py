@@ -43,7 +43,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import ROOTS, SITES_AT, Own, R, close_pages, open_panel, own, worker  # noqa: E402
+from e2e_util import ROOTS, SITES_AT, Own, R, close_pages, open_panel, own, staged_ext, turn_on_all  # noqa: E402
 
 HOSTS = ["www.pixiv.net", "i.pximg.net", "x.com", "pbs.twimg.com", "danbooru.donmai.us", "pawchive.pw", "n2.pawchive.pw", "img.pawchive.pw",
          "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net",
@@ -291,6 +291,7 @@ async def run(check, downloads):
     os.makedirs(os.path.join(profile, "Default"))
     with open(os.path.join(profile, "Default", "Preferences"), "w") as f:  # (downloads into the throwaway folder, without asking)
         json.dump({"download": {"default_directory": downloads, "prompt_for_download": False}, "savefile": {"default_directory": downloads}}, f)
+    staged_ext(profile)
     rules = ", ".join(f"MAP {h} {SITES_AT}" for h in HOSTS)
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
@@ -310,7 +311,7 @@ async def run(check, downloads):
               [os.path.relpath(os.path.join(d, x), profile) for d, _, fs in os.walk(profile) for x in fs if x.lower().endswith((".png", ".jpg", ".json")) and "Extension" not in d][:8], ")")
         return None
     try:
-        sw = await worker()
+        sw = await turn_on_all()
         ext_id = sw["url"].split("/")[2]
         # (a port nothing listens on, never the ComfyUI you may have running: nothing here needs Model Librarian)
         pws, pop = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
@@ -323,7 +324,7 @@ async def run(check, downloads):
         # ---- Pixiv: the save button on the picture -> the original, with its note
         ws, c = await M.tab("https://www.pixiv.net/en/artworks/555", scale=1)
         # (the button is out of the page's reach, so a script on the site can't press it: the checks press it as the extension's own script does)
-        btn = f"{ROOTS}.map((r) => r.querySelector('button')).find(Boolean)"
+        btn = f"{ROOTS}.filter((r) => !r.querySelector('.panel')).map((r) => r.querySelector('button')).find(Boolean)"  # (on a booru, + Character's panel is there too)
         await c.wait("document.images[0] && document.images[0].complete", 20)
         await own(c).wait(btn, 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
