@@ -12,6 +12,11 @@ copies of the sites it knows (never the real sites): Pixiv, X, Danbooru and Pawc
   - the right-click "Save to Model Librarian Gallery" menu is there
   - the save button is closed to the page's own scripts, and on a page that was open while the extension was updated
     it says to reload the page
+  - a post's description is read as text: markup in it does nothing on the page (no script runs, nothing is fetched)
+  - a picture site's script can only ask to save pictures: it can't queue a model download or change the settings
+
+The extension is pointed at a port nothing listens on first, so a ComfyUI of yours that happens to be running is
+never asked anything.
 
   python tests/e2e_gallery.py
 
@@ -74,7 +79,7 @@ async def sites(request: web.Request):
         if path == "/ajax/illust/556/pages":
             return web.json_response({"error": False, "body": [{"urls": {"original": "https://i.pximg.net/img-original/img/2024/01/02/00/00/00/556_p0.jpg"}}]})
         if path == "/ajax/illust/555":
-            return web.json_response({"error": False, "body": {"illustTitle": "Harbour at dusk", "illustComment": "A <b>study</b><br>in blue",
+            return web.json_response({"error": False, "body": {"illustTitle": "Harbour at dusk", "illustComment": "A <b>study</b><br>in blue<img src='/planted.png' onerror='window.__mlRan = 1' onload='window.__mlRan = 1'>",
                                                                 "userName": "Mika", "userId": "42", "tags": {"tags": [{"tag": "landscape"}, {"tag": "harbour"}]}}})
         if path == "/ajax/illust/555/pages":
             base = "https://i.pximg.net/img-original/img/2024/01/01/00/00/00/555_p{}.png"
@@ -187,6 +192,13 @@ async def run(check, downloads):
     try:
         sw = await worker()
         ext_id = sw["url"].split("/")[2]
+        # (a port nothing listens on, never the ComfyUI you may have running: nothing here needs Model Librarian)
+        pws, pop = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
+        await pop.wait("document.readyState === 'complete'", 10)
+        await pop.js(f"chrome.runtime.sendMessage({{ type: 'settings', base: '{M.ML}' }})")
+        check(await pop.js("chrome.storage.local.get({ settings: {} }).then((s) => s.settings.base)") == M.ML, f"the extension looks for ComfyUI only at {M.ML}, where nothing listens")
+        await pws.close()
+        close_pages(f"chrome-extension://{ext_id}/popup.html")
 
         # ---- Pixiv: the save button on the picture -> the original, with its note
         ws, c = await M.tab("https://www.pixiv.net/en/artworks/555", scale=1)
@@ -213,6 +225,12 @@ async def run(check, downloads):
                 break
             await asyncio.sleep(0.25)
         check("Saved" in label, f"  the button says it's saved ({label})")
+        # (the description had an <img> with handlers in it: read as text, so nothing of it ran on the page or was asked of the site)
+        check(await c.js("window.__mlRan === undefined") and not any(p == "/planted.png" for _, p, _ in SEEN),
+              "  markup in the description does nothing: no script of it runs on the page, and its picture isn't fetched")
+        refused = [await own(c).js("chrome.runtime.sendMessage(%s).then((r) => (r && r.error) || 'answered')" % m) for m in (
+            "{ type: 'enqueue', item: { versionId: 1 } }", "{ type: 'settings', base: 'http://127.0.0.1:1' }", "{ type: 'getModels', host: 'civitai.com', items: [{ id: '1' }] }")]
+        check(refused == ["not from this page"] * 3, f"  a picture site's script can't queue a model download or change the settings ({refused})")
 
         # ---- a related work's thumbnail on the page is that work, not the page's
         await c.js("document.images[1].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")

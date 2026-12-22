@@ -1,20 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RECIPE_NOTE, booruName, civitaiImage, deviationName, extOf, fileNameFor, fullSize, noteFor, plain, recipeFileName, recipeNote, safeName, saveStatus, siteOf, tweetName } from "../lib/gallery.js";
-
-test("the sites it knows, by their pages' addresses", () => {
-  assert.equal(siteOf("https://www.pixiv.net/en/artworks/12345678"), "pixiv");
-  assert.equal(siteOf("https://x.com/someone/status/1"), "x");
-  assert.equal(siteOf("https://twitter.com/someone/status/1"), "x");
-  assert.equal(siteOf("https://danbooru.donmai.us/posts/7654321"), "danbooru");
-  assert.equal(siteOf("https://safebooru.donmai.us/posts/7654321"), "danbooru", "Danbooru's safe-mode mirror: the same posts");
-  assert.equal(siteOf("https://e926.net/posts/12"), "e621", "and e621's");
-  assert.equal(siteOf("https://safebooru.org/index.php?page=post&s=view&id=5"), "safebooru");
-  assert.equal(siteOf("https://konachan.net/post/show/1"), "konachan");
-  assert.equal(siteOf("https://pawchive.pw/patreon/user/1/post/2"), "pawchive");
-  assert.equal(siteOf("https://example.com/a.png"), null);
-  assert.equal(siteOf("not an address"), null);
-});
+import { RECIPE_NOTE, civitaiImage, extOf, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, safeName, saveStatus } from "../lib/gallery.js";
 
 test("names Windows takes", () => {
   assert.equal(safeName('a: "b" <c>?.PNG'), "a b c.png");
@@ -40,11 +26,13 @@ test("the names it saves under: ones the Gallery reads who made it from", () => 
   assert.equal(fileNameFor({ src: "https://i.pximg.net/img-original/img/2024/01/01/00/00/00/12345678_p0.png", name: "12345678_p0.png" }), "12345678_p0.png");
   assert.equal(fileNameFor({ src: "https://example.com/x?id=3", site: "pawchive", post: "99" }, 2), "pawchive_99_3.jpg");
   assert.equal(fileNameFor({ src: "https://example.com/files/sunset.webp" }), "sunset.webp");
-  assert.equal(booruName("0123456789abcdef0123456789abcdef", ".png", "mika art", "hatsune_miku vocaloid"),
-    "__hatsune_miku_drawn_by_mika_art__0123456789abcdef0123456789abcdef.png");
-  assert.equal(booruName("0123456789abcdef0123456789abcdef", ".png", ""), "0123456789abcdef0123456789abcdef.png");
-  assert.equal(tweetName("inkling_jp", "1712345678901234567", "2024-04-05T10:11:12.000Z", 1, ".jpg"), "inkling_jp-1712345678901234567-20240405_101112-img1.jpg");
-  assert.equal(deviationName("Sunset-Study", "SomeArtist", "987654321", ".png"), `sunset_study_by_someartist_d${(987654321).toString(36)}.png`);
+  // the extension a reader gives: a picture's or a video's, else .jpg (never a program's, whatever a page says)
+  assert.equal(fileNameFor({ src: "https://example.com/x?id=3", site: "pawchive", post: "99", ext: ".PNG" }), "pawchive_99.png");
+  assert.equal(fileNameFor({ src: "https://example.com/x?id=3", site: "pawchive", post: "99", ext: ".webm" }), "pawchive_99.webm");
+  for (const ext of [".exe", ".lnk", ".png.exe", "/../x.png", ".p g", 7, null]) {
+    assert.equal(fileNameFor({ src: "https://example.com/x?id=3", site: "pawchive", post: "99", ext }), "pawchive_99.jpg", String(ext));
+  }
+  assert.equal(fileNameFor({ src: "https://example.com/x?id=3", name: "run_me", ext: ".bat" }), "run_me.jpg");
 });
 
 test("the note beside each picture: only what's known", () => {
@@ -53,7 +41,6 @@ test("the note beside each picture: only what's known", () => {
   assert.equal(n.artist, "Mika");
   assert.equal(n.post, "1");
   assert.deepEqual(n.tags, ["a", "b"]);
-  assert.equal(plain("<p>Hello<br>there &amp; you</p>"), "Hello\nthere & you");
 });
 
 test("a booru post's characters go in the note", () => {
@@ -88,6 +75,13 @@ test("how a Save from this page stands: under way, done, and stopped part-way", 
     "Saved 2; 1 didn't (The site said 403). They're in the Gallery's New downloads.");
   assert.equal(saveStatus({ total: 2, at: 2, saved: 0, failed: 2, error: "The site said 403", done: true }), "Didn't save: The site said 403");
   assert.equal(saveStatus({ total: 2, at: 2, saved: 0, failed: 2, done: true }), "Didn't save: something went wrong");
+  // saved, but the note beside it couldn't be written: saved all the same, and said
+  assert.equal(saveStatus({ total: 1, at: 1, saved: 1, failed: 0, bare: 1, done: true }),
+    "Saved 1; it has no artist or tags (the note couldn't be written). It's in the Gallery's New downloads.");
+  assert.equal(saveStatus({ total: 3, at: 3, saved: 3, failed: 0, bare: 3, done: true }),
+    "Saved 3; they have no artist or tags (the note couldn't be written). They're in the Gallery's New downloads.");
+  assert.equal(saveStatus({ total: 4, at: 4, saved: 3, failed: 1, bare: 1, error: "The site said 403", done: true }),
+    "Saved 3; 1 didn't (The site said 403); 1 has no artist or tags (the note couldn't be written). They're in the Gallery's New downloads.");
   // the browser stopped the extension in the middle: not left as "Saving…" for ever
   assert.match(saveStatus({ total: 12, at: 4, saved: 4, failed: 0, done: true, stopped: true }), /^Saved 4 of 12, then the browser stopped the extension: save the rest again\./);
   assert.equal(saveStatus({ total: 12, at: 0, saved: 0, failed: 0, done: true, stopped: true }), "The browser stopped the extension before anything was saved: try again.");

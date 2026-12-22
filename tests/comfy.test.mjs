@@ -56,4 +56,13 @@ test("detect: the first port with Model Librarian, or why not", async () => {
   assert.match(r.error, new RegExp(`update it to ${MIN_ML.replace(/\./g, "\\.")}`));
   r = await detect("http://127.0.0.1:9999", async () => { throw new TypeError("refused"); });
   assert.equal(r.error, "ComfyUI isn't running at http://127.0.0.1:9999");
+  // an old Model Librarian on one port doesn't hide a newer one on another (two ComfyUIs, one kept up to date)
+  const two = { "http://127.0.0.1:8188": res(200, { app: "model-librarian", version: "1.9.0" }), "http://127.0.0.1:8000": res(200, { app: "model-librarian", version: "1.20.0" }) };
+  r = await detect("", async (url) => two[new URL(url).origin] || Promise.reject(new TypeError("refused")));
+  assert.equal(r.ok, true);
+  assert.equal(r.base, "http://127.0.0.1:8000");
+  // and with only the old one and a ComfyUI without it: the old one is what's said (it is the one to update)
+  r = await detect("", async (url) => (url.startsWith("http://127.0.0.1:8188") ? res(404, "Not Found") : url.startsWith("http://127.0.0.1:8000") ? res(200, { app: "model-librarian", version: "1.9.0" }) : Promise.reject(new TypeError("refused"))));
+  assert.match(r.error, /Model Librarian 1\.9\.0 is too old/);
+  assert.equal(r.base, "http://127.0.0.1:8000");
 });

@@ -77,48 +77,14 @@
   wrap.className = "wrap";
   root.append(style, wrap);
 
-  const h = (tag, attrs, ...kids) => {
-    const el = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v == null || v === false) continue;
-      if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-      else if (k === "class") el.className = v;
-      else if (k === "style") el.style.cssText = v;
-      else el.setAttribute(k, v === true ? "" : v);
-    }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
-    return el;
-  };
-  const fmtSize = (b) => {
-    if (!b) return "";
-    const u = ["B", "KB", "MB", "GB", "TB"];
-    let i = 0;
-    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-    return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
-  };
-  // after the extension is updated or reloaded, this page's script is cut off from it: say so once, plainly
-  const STALE_MSG = "Model Librarian for Chrome was updated: reload this page to use it again.";
-  const send = (msg) => new Promise((res) => {
-    if (!chrome.runtime?.id) return res({ error: STALE_MSG });
-    try { chrome.runtime.sendMessage(msg, (r) => res(chrome.runtime.lastError ? { error: /context invalidated/i.test(chrome.runtime.lastError.message) ? STALE_MSG : chrome.runtime.lastError.message } : r)); }
-    catch (e) { res({ error: /context invalidated/i.test(String(e.message || e)) ? STALE_MSG : String(e.message || e) }); }
-  });
+  // (the panel's building blocks, the list's keys and which page this is: content/shared.js, which the tests check)
+  const { h, fmtSize, send, planKey, fileState, civitaiPage } = MLShared;
 
   const s = { page: null, key: null, open: false, info: null, error: null, versionId: null, queue: [], conn: { ok: false }, needs: {},
     recipe: null, imageUrl: null, saved: false, prompto: null, withNeeds: true, later: [], collect: null,
     links: {} };  // version id -> {phase: reading | pick | linking | done | error, list, text}: Link to a character, kept across redraws
 
-  function page() {
-    const host = location.hostname.replace(/^www\./, "");
-    const col = location.pathname.match(/^\/collections\/(\d+)/);
-    if (col) return { kind: "collection", host, id: Number(col[1]), url: `https://${host}/collections/${col[1]}` };
-    const im = location.pathname.match(/^\/(images|posts)\/(\d+)/);
-    if (im) return { kind: im[1] === "images" ? "image" : "post", host, id: Number(im[2]), url: `https://${host}/${im[1]}/${im[2]}` };
-    const m = location.pathname.match(/^\/models\/(\d+)/);
-    if (!m) return null;
-    const v = new URLSearchParams(location.search).get("modelVersionId");
-    return { kind: "model", host, modelId: Number(m[1]), versionId: v && /^\d+$/.test(v) ? Number(v) : null };
-  }
+  const page = () => civitaiPage(location.href);
 
   // ---------------------------------------------------------------- an image or post: every model it used
   async function loadRecipe(url) {
@@ -128,13 +94,13 @@
     const r = await send({ type: "recipe", url });
     if (s.page !== p || s.imageUrl !== url) return; // the page changed, or another image was clicked meanwhile
     if (r && (r.recipe || r.choices)) s.recipe = r;
-    else s.error = (r && r.error) || "Couldn't read this image's generation data";
+    // (ComfyUI not running isn't a failure to read the image: the panel says so, and offers the Gallery's way)
+    else if (!(r && r.offline)) s.error = (r && r.error) || "Couldn't read this image's generation data";
     if (s.prompto === null) send({ type: "promptoStatus" }).then((x) => { s.prompto = !!(x && x.recipe); render(); });
     render();
   }
 
   const KINDS = { checkpoint: "Checkpoint", lora: "LoRA", vae: "VAE", embedding: "Embedding", unet: "Diffusion model", upscaler: "Upscaler" };
-  const planKey = (d) => `p:${d.folder}/${d.rel}`.toLowerCase();
   const itemState = (it) => (it.download ? s.queue.find((x) => x.key === planKey(it.download)) : null);
 
   const freeLater = (it) => !!(it.available_at && Date.parse(it.available_at) > Date.now());
@@ -212,7 +178,7 @@
   // ComfyUI isn't running: Model Librarian reads the image when it is, or Model Librarian Gallery saves its recipe
   // (into the same Recipes) from a note left in Downloads
   function galleryBody(body) {
-    const off = (s.conn.error || "ComfyUI isn't running") + ". Model Librarian reads the image when it is";
+    const off = (s.conn.error || "ComfyUI isn't running") + ". Model Librarian reads the image once it answers";
     if (s.page.kind !== "image") return body.append(h("div", { class: "dim" }, `${off}, or open one of the post's images to save its recipe for Model Librarian Gallery.`));
     body.append(h("div", { class: "dim" }, `${off}, or Model Librarian Gallery can save its recipe now (with Recipes on in its Settings).`),
       h("div", { class: "acts" }, h("button", { class: "dl ghost", disabled: s.leftForGallery === s.page.url, onclick: async () => {
@@ -239,15 +205,8 @@
     render();
   }
 
-  function stateOf(v, f) {
-    const key = (fid) => `${v.id}:${fid || "primary"}`;
-    const item = s.queue.find((x) => x.key === key(f.id)) || (f.primary ? s.queue.find((x) => x.key === key(null)) : null);
-    if (item) return item;
-    const owned = s.info?.owned?.[String(v.id)]?.status;
-    if (owned === "have" && f.primary) return { status: "have" };
-    if (owned === "downloading" && f.primary) return { status: "downloading", done: 0, total: 0 };
-    return null;
-  }
+  // (the download list first, then what the library said of the version's primary file)
+  const stateOf = (v, f) => fileState(s.queue, v.id, f, s.info?.owned?.[String(v.id)]?.status);
 
   const day = (iso) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   const AFTER_FREE = 15 * 60 * 1000;
@@ -511,7 +470,7 @@
         if (needs) body.append(needs);
         if (s.info.needsUpdate) body.append(h("div", { class: "dim" }, "Update Model Librarian to 1.12.0 or newer to see which file suits your PC."));
         else if (!s.conn.ok) body.append(h("div", { class: "dim" }, "With ComfyUI running, the panel also shows which file suits your PC."));
-        if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension and start when it is.`));
+        if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension until then.`));
         else if (s.conn.civitaiKey === false) body.append(h("div", { class: "dim" }, "Tip: some models need your CivitAI key, set in Model Librarian's Settings."));
       }
       if (s.error) body.append(h("div", { class: "err" }, s.error));
@@ -562,7 +521,7 @@
       s.conn = ch.conn.newValue || { ok: false };
       if (!was && s.conn.ok && s.page && s.page.kind === "model" && s.info) { s.needs = {}; loadModel(); } // connected now: library status, fit, companions
       if (!was && s.conn.ok && s.page && s.page.kind !== "model" && s.open && !s.recipe) loadRecipe(s.imageUrl || s.page.url);
-      if (!was && s.conn.ok) badgesSoon(0);  // (and which of the page's cards you have)
+      if (!was && s.conn.ok) { askedAt.clear(); badgesSoon(0); }  // (and which of the page's cards you have)
     }
     render();
   });
@@ -581,12 +540,19 @@
 
   function collectionBody(body) {
     const cards = cardsOnPage();
-    const missing = cards.filter(([id]) => { const st = known.get(id); return !st || st.status === "missing"; });
+    // (missing: the ones Model Librarian said it doesn't have. One it hasn't answered about yet isn't counted either way)
+    const missing = cards.filter(([id]) => (known.get(id) || {}).status === "missing");
+    const unasked = cards.filter(([id]) => !known.has(id)).length;
     body.append(h("div", { class: "name" }, "This collection"),
       h("div", { class: "dim" }, `${cards.length} model${cards.length === 1 ? "" : "s"} on the page${missing.length ? `, ${missing.length} not in your library` : ""}. Scroll to load more first: only the ones shown count.`));
-    // queued in the background, one by one: the panel shows how far it got (it carries on if you close it)
-    const job = s.collect && s.collect.host === s.page.host && s.collect.page === location.pathname ? s.collect : null;
+    if (unasked && !s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Which of these you have is shown once Model Librarian answers.`));
+    else if (unasked) body.append(h("div", { class: "dim" }, unasked === cards.length ? "Checking which of them you have…" : `Checking ${unasked} more…`));
+    // queued in the background, one by one: the panel shows how far it got (it carries on if you close it). One
+    // collection is queued at a time: this page's waits its turn behind another that is still being queued.
+    const jobs = s.collect ? [s.collect, ...(s.collect.next || []), ...(s.collect.done || [])] : [];
+    const job = jobs.find((j) => j.host === s.page.host && j.page === location.pathname) || null;  // (the running one, a waiting one, else the last finished)
     const running = !!(job && job.pending && job.pending.length);
+    const waiting = running && job !== s.collect;
     const start = (what, items) => send({ type: "getModels", host: s.page.host, page: location.pathname, what, items })
       .then((r) => { if (r && r.error) { s.error = r.error; render(); } });
     const updates = cards.filter(([id]) => (known.get(id) || {}).status === "update");
@@ -599,13 +565,16 @@
     }
     if (job) {
       const res = job.results || [];
-      if (running) {
+      if (waiting) {
+        const left = (s.collect.pending || []).length;
+        body.append(h("div", { class: "dim" }, `Another collection is still being queued (${left} to go). This one's ${job.total} follow${job.total === 1 ? "s" : ""} it.`));
+      } else if (running) {
         body.append(h("div", { class: "dim" }, `Queueing ${job.what === "updates" ? "updates" : "models"}… ${res.length} of ${job.total}`),
           h("div", { class: "prog" }, h("div", { style: `width:${job.total ? Math.round((100 * res.length) / job.total) : 0}%` })));
       }
       const q = res.filter((x) => x.queued).length, have = res.filter((x) => x.have).length;
       const skipped = res.filter((x) => x.skip || x.error);
-      body.append(h("div", { class: "dim" }, `${q} queued${have ? `, ${have} already yours` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}. Progress is in the toolbar popup.`),
+      if (!waiting) body.append(h("div", { class: "dim" }, `${q} queued${have ? `, ${have} already yours` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}. Progress is in the toolbar popup.`),
         ...skipped.slice(0, 6).map((x) => h("div", { class: "warn" }, `${x.name || `Model ${x.id}`}: ${x.skip || x.error}`)));
     }
     body.append(...cards.slice(0, 40).map(([id, name]) => {
@@ -629,6 +598,7 @@
   // A small "✓ Have" / "↑ Update" on every card linking to a model you have (by model id, from Model Librarian).
   // "↑ Update" is a button: it queues the newer version's best file for your PC.
   const known = new Map();
+  const askedAt = new Map();  // when each was last asked about: one that got no answer isn't asked again for a quarter of a minute
   const gotUpdate = new Set();
   async function getUpdate(id, st, el) {
     if (el) { el.textContent = "Queueing…"; el.disabled = true; }
@@ -660,12 +630,15 @@
     const cards = [...document.querySelectorAll(CARD)].filter((a) => a.querySelector("img, video") && !a.closest("#model-librarian-ext"));
     const idOf = (a) => { const m = a.getAttribute("href").match(/\/models\/(\d+)/); return m ? m[1] : null; };
     const now = Date.now();
-    const fresh = [...new Set(cards.map(idOf).filter((id) => id && !(known.get(id)?.at > now - 120000)))]; // asked again after 2 min
+    const fresh = [...new Set(cards.map(idOf).filter((id) => id && !(known.get(id)?.at > now - 120000) && !(askedAt.get(id) > now - 15000)))]; // asked again after 2 min
     if (fresh.length) {
       asking = true;
-      const r = await send({ type: "badges", modelIds: fresh.slice(0, 100) });
+      const batch = fresh.slice(0, 100);
+      for (const id of batch) askedAt.set(id, now);
+      const r = await send({ type: "badges", modelIds: batch });
       asking = false;
-      if (r && !r.error) for (const id of fresh.slice(0, 100)) known.set(id, { ...((r[id]) || { status: "missing" }), at: now });
+      // (only what Model Librarian answered about: one it said nothing of isn't taken as missing from your library)
+      if (r && !r.error) for (const id of batch) if (r[id]) known.set(id, { ...r[id], at: now });
       if (s.open && s.page && s.page.kind === "collection") render();
       if (askedMeanwhile || (r && !r.error && fresh.length > 100)) badgesSoon();  // (and the rest of a long page, 100 at a time)
       askedMeanwhile = false;

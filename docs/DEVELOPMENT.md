@@ -6,25 +6,31 @@
 |---|---|
 | `manifest.json` | Manifest V3. Bump `version` on every change. |
 | `background.js` | Service worker: the queue, finding ComfyUI, sending downloads, following progress, the `Origin` header rule. |
+| `content/shared.js` | What the scripts in web pages share: the panels' building blocks, the download list's keys, which page this is, the names pictures are saved under. Content scripts can't import modules, so the manifest lists it before `civitai.js`, `sites.js` and `gallery.js`; the unit tests load this very file (tested). |
 | `content/sites.js` | The panel on HuggingFace file pages and CivArchive pages. |
-| `content/civitai.js` | The panel on CivitAI model pages (self-contained: content scripts can't import modules; lives in a closed shadow root, out of the page's reach). |
+| `content/civitai.js` | The panel on CivitAI model, collection, image and post pages (it lives in a closed shadow root, out of the page's reach). |
 | `popup.html/js/css` | Toolbar popup: connection, queue, ComfyUI address. |
 | `lib/queue.js` | The queue as pure functions (tested). |
 | `lib/civitai.js` | CivitAI model pages and API (tested). |
 | `lib/fit.js` | Which file suits this PC: format from the file name, verdict and score per file, the recommendation (tested). |
 | `lib/comfy.js` | Talking to Model Librarian: direct, or through an open ComfyUI tab (tested). |
 | `lib/gallery.js` | Saving pictures for Model Librarian Gallery: names, full-size addresses, the `.mlg.json` note (tested). |
+| `lib/asks.js` | Who may ask the service worker what: each content script's messages, allowed only from the pages the manifest puts that script on, and what a page's script may hand over (tested). |
 | `lib/booru.js` | Characters from booru posts (Prompto's import): reading a post, a character's look from Danbooru's related tags, sorting tags, what's filed into Model Librarian's `characters.json` (its `smf/charstore.py` says what it takes) and the `.mlchar.json` left for the Gallery (tested). |
 | `content/booru.js` | **+ Character** beside a post's character tags and the panel that sorts them. |
 | `content/gallery.js` | On the sites it knows: the **Save** button on pictures, and each site's reader (the post's full pictures, artist, title, tags) for it, the right-click menu and the popup. |
 | `offscreen.html/js` | Holds a Pixiv original (fetched with Pixiv as the referrer) as a `blob:` URL for `chrome.downloads`, which can't send a referrer. |
 | `tools/make_icons.py` | Toolbar icons from `docs/images/icon.png`. |
 | `tools/check.py` | The check before a release: the unit tests, then the three browser suites. |
+| `tools/package.py` | Builds the ZIP the store gets (`dist/model-librarian-<version>.zip`). |
+| `tools/store_publish.py` | Uploads that ZIP to the Chrome Web Store and submits it (run by `.github/workflows/store.yml`). |
+| `tests/*.test.mjs` | The unit tests (`node --test`). |
+| `tests/e2e_*.py`, `tests/e2e_util.py` | The three browser suites and what they share (see Tests). |
 | `tools/media/make_media.py` | README screenshots on staged pages (see below). |
 
 ## Model Librarian's side
 
-Besides the Recipes routes (`/recipe/analyze`, `/recipes`) and `/download`, the extension uses these routes Model Librarian (≥ 1.11.0) serves under `/sm-fetcher` (`smf/ext.py`, `smf/routes/ext_routes.py` in that repo):
+Besides the Recipes routes (`/recipe/analyze`, `/recipes`) and `/download`, the extension uses these routes Model Librarian (≥ 1.15.2, `MIN_ML` in `lib/comfy.js`; an older one is refused) serves under `/sm-fetcher` (`smf/ext.py`, `smf/routes/ext_routes.py` in that repo):
 
 | Route | Does |
 |---|---|
@@ -37,6 +43,12 @@ Besides the Recipes routes (`/recipe/analyze`, `/recipes`) and `/download`, the 
 | `POST /ext/civarchive` | `{sha256}` → yours, or CivArchive's live copies planned into a folder (1.15.0+). With CivArchive turned off in Model Librarian's Settings it answers 409 (1.30.2+), which the panel shows as an answer, not an error, and doesn't ask again until it's opened again |
 | `POST /ext/download-url` | `{url, folder, dry_run?}` → a HuggingFace file into the folder picked (1.15.0+) |
 | `GET /ext/jobs?ids=` | Progress of those downloads |
+| `POST /jobs/<id>/cancel`, `POST /jobs/<id>/retry` | The popup's Cancel and Retry, in Model Librarian itself (a retry carries on from where the file stopped) |
+| `GET /ext/characters` | Your characters (id, tag, name, aliases, series, outfits), for **+ Character** and **Link to a character** (1.24.0+) |
+| `POST /ext/characters` | `{character, picture}` → a character from a booru post filed into `characters.json` (1.24.0+; linked to one of yours 1.27.0+) |
+| `POST /characters/<id>/lora` | `{name}` → a LoRA you have, as that character's |
+
+Every POST carries a JSON body and `Content-Type: application/json`, also one with nothing to say (`{}`; `bodyOf` in `lib/comfy.js`).
 
 ## Running it
 
@@ -48,11 +60,11 @@ Load the folder unpacked (`chrome://extensions` → Developer mode → Load unpa
 node --test
 ```
 
-Node 20+. The tests cover the queue, CivitAI parsing and the ComfyUI client with fake responses.
+Node 20+. The tests cover the queue and the collections waiting their turn, CivitAI's API answers, the ComfyUI client with fake responses, which file suits a PC, the names and notes of saved pictures, characters from booru posts, who may ask the service worker what, and `content/shared.js` as the pages run it.
 
-`python tests/e2e_gallery.py` runs saving pictures in headless Edge on staged copies of Pixiv (whose originals refuse a request without its referrer), X, Danbooru, Gelbooru, DeviantArt and Pawchive, and of Danbooru's and e621's safe-mode mirrors: the **Save** button, the note beside each picture, a post that can't be read (**Saved as shown**), **Save from this page** (also with the popup closed while it saves: the notification, and the popup opened again), the right-click menu, and the **Save** button of a page that was open while the extension was updated (**Reload the page**). Downloads go to a throwaway folder (the profile's download folder: Edge's DevTools download override would rename the files).
+`python tests/e2e_gallery.py` runs saving pictures in headless Edge on staged copies of Pixiv (whose originals refuse a request without its referrer), X, Danbooru, Gelbooru, DeviantArt and Pawchive, and of Danbooru's and e621's safe-mode mirrors: the **Save** button, the note beside each picture, a post that can't be read (**Saved as shown**), **Save from this page** (also with the popup closed while it saves: the notification, and the popup opened again), the right-click menu, the **Save** button of a page that was open while the extension was updated (**Reload the page**), a post's description read as text (markup in it does nothing), and a picture site's script refused anything but saving pictures. It points the extension at a port nothing listens on first, so a ComfyUI of yours is never asked. Downloads go to a throwaway folder (the profile's download folder: Edge's DevTools download override would rename the files).
 
-`python tests/e2e_features.py` runs the extension in headless Edge on the staged pages below (sample CivitAI pages and a recording sample Model Librarian; never real sites): the **↑ Get update** badge (and the lookup through Model Librarian when CivitAI's public API won't show a model), the card badges (a page sitting still isn't searched again; a card added or reused gets its badge), a collection's background job, the open panel staying where it was scrolled when a download's progress draws it again, the panel's **Get the missing ones** box being kept, the version list and HuggingFace's folder list changed from the keyboard (the panel follows, the list keeps the focus, the next click counts, and an open list isn't closed by a redraw), a CivArchive page with CivArchive turned off in Model Librarian, the popup's Cancel and Retry in Model Librarian, and the right-click menu. It needs what `make_media.py` needs.
+`python tests/e2e_features.py` runs the extension in headless Edge on the staged pages below (sample CivitAI pages and a recording sample Model Librarian; never real sites): the **↑ Get update** badge (and the lookup through Model Librarian when CivitAI's public API won't show a model), the card badges (a page sitting still isn't searched again; a card added or reused gets its badge), a collection's background job (and a second collection waiting its turn behind it), a page's script asking only for what its own panel does, the open panel staying where it was scrolled when a download's progress draws it again, the panel's **Get the missing ones** box being kept, the version list and HuggingFace's folder list changed from the keyboard (the panel follows, the list keeps the focus, the next click counts, and an open list isn't closed by a redraw), a CivArchive page with CivArchive turned off in Model Librarian, a download cancelled while it was being handed to Model Librarian (it stays cancelled, and is stopped there), the popup's Cancel and Retry in Model Librarian, and the right-click menu. It needs what `make_media.py` needs.
 
 The three suites share `tests/e2e_util.py`: it finds the extension's own service worker by its name (a browser's built-in extensions can have a `background.js` too, as Edge 159 does), closes the popup's page, and reaches the extension's own world in a page. The panels and the Save button sit in closed shadow roots, so that a script on the site can't read them or press their buttons; the suites look at them from that world (`Own`), where `chrome.dom.openOrClosedShadowRoot` opens them, and check from the page's side that they are closed. They keep their throwaway profile, downloads and certificate in the temp folder: point `TMP`/`TEMP` somewhere (`tests/out/` is ignored by git) to keep them out of the system's.
 
@@ -66,7 +78,7 @@ The three suites share `tests/e2e_util.py`: it finds the extension's own service
 python tools/media/make_media.py
 ```
 
-Writes `docs/images/*.png` (except the icon) from staged pages: a local HTTPS server answers for civitai.com and huggingface.co in a headless Edge started with `--host-resolver-rules` (and `--ignore-certificate-errors` for its throwaway certificate), serving neutral sample pages and API answers with the art in `tools/media/samples/`; a fake Model Librarian answers on 127.0.0.1:8211. The extension runs unchanged. Needs Edge, Python with aiohttp, websockets and Pillow (ComfyUI's environment), openssl on PATH (Git for Windows), and port 443 free. The popup's ComfyUI list also shows whatever real ComfyUI answers on 8188/8000/8189 at the time.
+Writes `docs/images/*.png` (except the icon) from staged pages: a local HTTPS server answers for civitai.com and huggingface.co in a headless Edge started with `--host-resolver-rules` (and `--ignore-certificate-errors` for its throwaway certificate), serving neutral sample pages and API answers with the art in `tools/media/samples/`; a fake Model Librarian answers on 127.0.0.1:8211. The extension runs unchanged. Needs Edge, Python with aiohttp, websockets and Pillow (ComfyUI's environment), openssl on PATH (Git for Windows), and port 443 free. The popup's ComfyUI list also shows whatever real ComfyUI answers on 8188/8000/8189 at the time. Since 0.10.5 the panels sit in closed shadow roots, and this script still opens them from the page's side (`R`, its `.shadowRoot`): until it reaches them as the suites do (`Own` in `tests/e2e_util.py`), its pictures of the panels don't come out.
 
 ## Releasing
 

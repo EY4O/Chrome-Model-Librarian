@@ -8,6 +8,7 @@ import { fetchModel, normalizeModel } from "./lib/civitai.js";
 import { assess, recommend, gpuName, needsTextEncoder, textEncoderOf } from "./lib/fit.js";
 import { FOLDER, NOTE, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus } from "./lib/gallery.js";
 import * as B from "./lib/booru.js";
+import { askTable, collectItems, httpsOnly, laterEntry, queueable } from "./lib/asks.js";
 
 const RULE_ID = 1;
 const PIXIV_RULE = 2;  // Pixiv's originals only come with Pixiv as the referrer
@@ -127,24 +128,29 @@ function pump() {
 }
 
 // A collection queued model by model. Its state is in storage, so it carries on if the browser restarts this
-// worker part-way (the next pump picks it up).
+// worker part-way (the next pump picks it up). One is queued at a time; one asked for meanwhile waits its turn
+// (lib/queue.js: collectAdd, collectStep, collectNext). What's kept is changed under the lock, as the queue is.
+const withCollect = (fn) => locked(async () => {
+  const { collect } = await chrome.storage.local.get({ collect: null });
+  const next = fn(collect);
+  if (next !== collect) await chrome.storage.local.set({ collect: next });
+  return next;
+});
 let collecting = false;
 async function runCollect() {
   if (collecting) return;
   collecting = true;
   try {
     for (;;) {
-      const { collect } = await chrome.storage.local.get({ collect: null });
-      if (!collect || !collect.pending || !collect.pending.length) break;
+      const collect = await withCollect(Q.collectNext);  // (the one being queued, or the next waiting one once it's through)
+      if (!Q.collectBusy(collect)) break;
       const { id, versionId } = collect.pending[0];
       let r;
       try {
         const b = await bestFile(collect.host, id, versionId);
         r = b.item ? { id, name: b.name, queued: (await withQueue((q) => Q.enqueue(q, b.item))).added } : { id, ...b };
       } catch (e) { r = { id, error: e.message }; }
-      const { collect: now } = await chrome.storage.local.get({ collect: null });
-      if (!now || now.started !== collect.started) break; // a newer one replaced it
-      await chrome.storage.local.set({ collect: { ...now, pending: now.pending.slice(1), results: [...now.results, r] } });
+      await withCollect((c) => Q.collectStep(c, collect.started, r));
       if (r.queued) pump();
     }
   } finally {
@@ -154,7 +160,7 @@ async function runCollect() {
 
 async function pumpOnce() {
   await setupRules();
-  chrome.storage.local.get({ collect: null }).then(({ collect }) => { if (collect && collect.pending && collect.pending.length) runCollect(); });
+  chrome.storage.local.get({ collect: null }).then(({ collect }) => { if (Q.collectBusy(collect) || (collect && (collect.next || []).length)) runCollect(); });
   await withQueue((q) => ({ queue: Q.prune(Q.wake(q)) })); // paid / early access ones whose day has come; old finished ones go
   const { settings, queue } = await load();
   const conn = await comfy.detect(settings.base);
@@ -178,7 +184,15 @@ async function pumpOnce() {
       // no answer in time (it may be busy, e.g. reading a big library): tried again, a few times
       res = { error: e.message, transient: e.status === 502 || e.status === 409 || e.status === -1 };
     }
-    await withQueue(async (q) => { const next = Q.applySend(q, item.key, res, Date.now(), conn.base); await notifyChanges(q, next); return { queue: next }; });
+    let orphan = null;  // a download Model Librarian started for an item cancelled or removed here meanwhile: stopped there too
+    await withQueue(async (q) => {
+      const cur = q.find((x) => x.key === item.key);
+      if ((!cur || cur.status !== "queued") && !res.error && res.status === "started" && res.job && res.job.id) orphan = res.job.id;
+      const next = Q.applySend(q, item.key, res, Date.now(), conn.base);
+      await notifyChanges(q, next);
+      return { queue: next };
+    });
+    if (orphan) comfy.api(conn.base, `/jobs/${encodeURIComponent(orphan)}/cancel`, { method: "POST" }).catch(() => {});
   }
   const { queue: now } = await chrome.storage.local.get({ queue: [] });
   const byBase = new Map();
@@ -268,7 +282,7 @@ async function withComfy(fn) {
   await setupRules();
   let { conn } = await load();
   if (!conn.ok) { await pump(); ({ conn } = await load()); }
-  if (!conn.ok) return { error: conn.error || "ComfyUI isn't running" };
+  if (!conn.ok) return { error: conn.error || "ComfyUI isn't running", offline: true };  // (offline: not a failure of the thing asked)
   try { return await fn(conn.base); } catch (e) { return { error: e.message, status: e.status }; }
 }
 
@@ -326,7 +340,9 @@ function downloaded(id, timeout = 5 * 60 * 1000) {
 // a site that only gives its originals with itself as the referrer (a download can't send one: Chrome won't let it)
 const REFERRED = /^https:\/\/i\.pximg\.net\//;
 let offscreen = null;  // the page being made (two saves at once wait for the same one)
+let closing = null;    // it being closed, when the last save is through (a save that starts meanwhile waits for that)
 async function hold(url) {
+  if (closing) await closing;
   if (!(await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] })).length) {
     offscreen ||= chrome.offscreen.createDocument({ url: "offscreen.html", reasons: ["BLOBS"], justification: "Hold a picture fetched with its site's referrer for the downloader" })
       .catch((e) => { if (!/single offscreen/i.test(e.message)) throw e; }).finally(() => { offscreen = null; });
@@ -342,6 +358,8 @@ chrome.downloads.setUiOptions?.({ enabled: true }).catch(() => {});  // (a worke
 async function hush(on) {
   quiet += on ? 1 : -1;
   try { await chrome.downloads.setUiOptions({ enabled: quiet <= 0 }); } catch {}
+  // (the page that held Pixiv's pictures for the downloader isn't kept open once nothing is being saved)
+  if (quiet <= 0 && !closing && chrome.offscreen?.closeDocument) closing = chrome.offscreen.closeDocument().catch(() => {}).finally(() => { closing = null; });
 }
 
 // a booru post's characters, for the notes: each as + Character would file it (the post read once for its pictures)
@@ -401,7 +419,7 @@ async function gallerySave(items, tabId, track = false) {
   } finally {
     tracked--;
   }
-  const done = { id, total: list.length, at: list.length, saved: r.saved, failed: r.failed.length, error: r.failed.length ? r.failed[0].error : r.error,
+  const done = { id, total: list.length, at: list.length, saved: r.saved, failed: r.failed.length, bare: r.bare || 0, error: r.failed.length ? r.failed[0].error : r.error,
     done: true, ended: Date.now() };
   await tell(done);
   if (!(await popupOpen())) {
@@ -416,7 +434,7 @@ async function saveList(list, tabId, step = null) {
   await withCharacters(list);
   await setupRules();
   await hush(true);
-  let saved = 0;
+  let saved = 0, bare = 0;  // (bare: saved without the note beside it)
   const failed = [];
   try {
     for (const [i, raw] of list.entries()) {
@@ -429,13 +447,15 @@ async function saveList(list, tabId, step = null) {
           conflictAction: "uniquify", saveAs: false }).catch((e) => { release(); throw e; });
         const d = await downloaded(id).finally(release);
         const base = d.filename.split(/[\\/]/).pop();
-        const note = JSON.stringify(noteFor(it));
-        const noteId = await chrome.downloads.download({ url: `data:application/json;charset=utf-8,${encodeURIComponent(note)}`,
-          filename: `${FOLDER}/${base}${NOTE}`, conflictAction: "overwrite", saveAs: false });
-        await downloaded(noteId);
-        chrome.downloads.erase({ id: noteId }).catch(() => {});  // (out of Chrome's list: they're the Gallery's now)
-        chrome.downloads.erase({ id }).catch(() => {});
+        chrome.downloads.erase({ id }).catch(() => {});  // (out of Chrome's list: it's the Gallery's now)
         saved++;
+        try {  // (the picture is on the disk by now: a note that can't be written doesn't make it one that didn't save)
+          const note = JSON.stringify(noteFor(it));
+          const noteId = await chrome.downloads.download({ url: `data:application/json;charset=utf-8,${encodeURIComponent(note)}`,
+            filename: `${FOLDER}/${base}${NOTE}`, conflictAction: "overwrite", saveAs: false });
+          await downloaded(noteId);
+          chrome.downloads.erase({ id: noteId }).catch(() => {});
+        } catch { bare++; }
       } catch (e) {
         failed.push({ src: it.src, error: e.message });
       }
@@ -444,7 +464,7 @@ async function saveList(list, tabId, step = null) {
     await hush(false);
   }
   if (saved) offerCharacters(tabId, list);
-  return { saved, failed, error: !saved && failed.length ? failed[0].error : undefined };
+  return { saved, failed, bare, error: !saved && failed.length ? failed[0].error : undefined };
 }
 
 // The pictures of the page in the tab: a known site's reader says (the post's pictures, full size, with their artist);
@@ -474,6 +494,7 @@ async function saveImage(src, tab) {
     title: r.saved ? `Saved for Model Librarian Gallery${r.saved > 1 ? ` (${r.saved})` : ""}` : "Didn't save it",
     message: !r.saved ? String(r.error || "")
       : unread ? "As the page shows it (it may be smaller than the original), without its artist or tags: the post couldn't be read. It's in the Gallery's New downloads."
+        : r.bare ? "Without its artist, title or tags: the note beside it couldn't be written. It's in the Gallery's New downloads."
         : `${items[0].artist ? `By ${items[0].artist}. ` : ""}It's in the Gallery's New downloads, ready to file.` });
 }
 
@@ -490,14 +511,16 @@ const LOOKS_KEPT = 300;  // looks remembered (each for a week)
 // your characters by tag: Model Librarian's list when it's there (else as last heard), and the ones left for the Gallery since
 async function knownCharacters() {
   const r = await withComfy((base) => comfy.api(base, "/ext/characters", { timeout: 5000 }));
-  let { charsKnown, charsLeft } = await chrome.storage.local.get({ charsKnown: [], charsLeft: [] });
   knownCharacters.live = !!(r && Array.isArray(r.characters));
-  if (r && Array.isArray(r.characters)) {
-    charsKnown = r.characters.map((c) => ({ id: c.id, tag: c.tag, name: c.name, aliases: c.aliases || [], series: c.series || "", outfits: c.outfits || [] }));
-    charsLeft = charsLeft.filter((x) => !charsKnown.some((k) => B.hasTag(k, x.tag)));  // (the Gallery has filed it)
-    await chrome.storage.local.set({ charsKnown, charsLeft });
-  }
-  return [...charsKnown, ...charsLeft];
+  return locked(async () => {  // (two tabs adding characters at once: neither's is lost)
+    let { charsKnown, charsLeft } = await chrome.storage.local.get({ charsKnown: [], charsLeft: [] });
+    if (r && Array.isArray(r.characters)) {
+      charsKnown = r.characters.map((c) => ({ id: c.id, tag: c.tag, name: c.name, aliases: c.aliases || [], series: c.series || "", outfits: c.outfits || [] }));
+      charsLeft = charsLeft.filter((x) => !charsKnown.some((k) => B.hasTag(k, x.tag)));  // (the Gallery has filed it)
+      await chrome.storage.local.set({ charsKnown, charsLeft });
+    }
+    return [...charsKnown, ...charsLeft];
+  });
 }
 
 async function charDraft(msg) {
@@ -517,8 +540,11 @@ async function charDraft(msg) {
       if (i >= LOOKS_ASKED || busy) { skipped.push(t); continue; }
       try { looks[t] = await B.fetchLook(t, cache); } catch (e) { looks[t] = null; failed.push(t); busy = e.status === 429; }  // (too many requests: no more now)
     }
-    const kept = Object.entries(cache).sort((a, b) => b[1].at - a[1].at).slice(0, LOOKS_KEPT);
-    await chrome.storage.local.set({ looks: Object.fromEntries(kept) });
+    await locked(async () => {  // (with what another tab learned meanwhile)
+      const { looks: now } = await chrome.storage.local.get({ looks: {} });
+      const all = Object.entries({ ...now, ...cache }).filter(([, v]) => v && Date.now() - v.at <= B.LOOK_DAYS * 864e5);
+      await chrome.storage.local.set({ looks: Object.fromEntries(all.sort((a, b) => b[1].at - a[1].at).slice(0, LOOKS_KEPT)) });
+    });
   }
   const known = await knownCharacters();
   return { post, drafts: B.draftsFor(post, looks, known, Array.isArray(msg.only) && msg.only.length ? msg.only : msg.tag), failed, skipped,
@@ -551,9 +577,11 @@ async function leaveForGallery(character, picture) {
   } finally {
     await hush(false);
   }
-  const { charsLeft } = await chrome.storage.local.get({ charsLeft: [] });
   const outfits = character.outfit.tags.length ? [character.outfit.name] : [];
-  await chrome.storage.local.set({ charsLeft: [{ tag: character.tag, name: character.name, outfits }, ...charsLeft].slice(0, 200) });
+  await locked(async () => {
+    const { charsLeft } = await chrome.storage.local.get({ charsLeft: [] });
+    await chrome.storage.local.set({ charsLeft: [{ tag: character.tag, name: character.name, outfits }, ...charsLeft].slice(0, 200) });
+  });
 }
 
 // a CivitAI image's recipe, left for the Gallery when ComfyUI isn't running: the Gallery reads it from CivitAI
@@ -606,14 +634,17 @@ async function charSave(msg) {
 }
 
 // ---------------------------------------------------------------- messages from the page and the popup
-const POPUP_ONLY = new Set(["settings", "clear", "remove", "scan", "galleryPage"]);
+// The popup may ask anything. A script of the extension in a web page asks only for what its own panel there does
+// (lib/asks.js): the settings, the list's Remove and Clear, and anything another site's panel does aren't a page's to ask.
+const mayAsk = askTable(chrome.runtime.getManifest().content_scripts || []);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== chrome.runtime.id || (msg && msg.target === "offscreen")) return false;
   // the extension's own pages (the popup, even opened in a tab) vs. its scripts running inside web pages
   const fromPage = !String(sender.url || "").startsWith(`chrome-extension://${chrome.runtime.id}/`);
-  if (fromPage && msg && POPUP_ONLY.has(msg.type)) { reply({ error: "not from a page" }); return false; }
-  if (fromPage && msg && msg.type === "enqueue" && msg.item && msg.item.kind === "plan" && !/^https:\/\//.test((msg.item.download || {}).url || "")) {
-    reply({ error: "Only https:// downloads" }); return false;
+  if (fromPage && !mayAsk(sender.url, msg && msg.type)) { reply({ error: "not from this page" }); return false; }
+  if (msg && msg.type === "enqueue") {
+    const no = queueable(msg.item);
+    if (no) { reply({ error: no }); return false; }
   }
   (async () => {
     switch (msg && msg.type) {
@@ -630,11 +661,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         body: { kind: "recipe", source: "Model Librarian for Chrome", title: msg.recipe.title || "Recipe", recipe: msg.recipe, thumb: msg.thumb } }));
       case "badges": return badges(msg.modelIds || []);
       case "getModels": { // a collection (or its updates): queued one by one in the background, progress in storage
-        const items = (msg.items || (msg.modelIds || []).map((id) => ({ id }))).slice(0, 200).map((x) => ({ id: String(x.id), versionId: x.versionId || null }));
-        await chrome.storage.local.set({ collect: { started: Date.now(), host: msg.host, page: msg.page || "", what: msg.what || "models",
-          total: items.length, pending: items, results: [] } });
+        const items = collectItems(msg.items || (msg.modelIds || []).map((id) => ({ id })));
+        if (!items.length) return { error: "Nothing to get" };
+        const job = { started: Date.now(), host: String(msg.host || ""), page: String(msg.page || "").slice(0, 300), what: msg.what === "updates" ? "updates" : "models",
+          total: items.length, pending: items, results: [] };
+        const now = await withCollect((c) => Q.collectAdd(c, job));  // (it waits its turn if another is still being queued)
         runCollect();
-        return { started: true, total: items.length };
+        if (!Q.collectHas(now, job.started)) return { error: `${Q.COLLECT_WAITING} collections are already waiting their turn: start this one when one of them is through.` };
+        return { started: now.started === job.started, waiting: now.started !== job.started, total: items.length };
       }
       case "getUpdate": { // the newer version a badge points at: its best file
         const r = await bestFile(msg.host, msg.modelId, msg.versionId);
@@ -643,16 +677,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         pump();
         return { queued: q.added, name: r.name, title: r.item.title };
       }
-      case "saveForLater": return locked(async () => {
-        const { saved = [] } = await chrome.storage.local.get({ saved: [] });
-        const rest = saved.filter((x) => x.modelId !== msg.entry.modelId);
-        await chrome.storage.local.set({ saved: msg.remove ? rest : [{ ...msg.entry, added: Date.now() }, ...rest].slice(0, 200) });
-        return { ok: true };
-      });
-      case "urlPlan": return withComfy((base) => comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true } }));
+      case "saveForLater": {
+        const entry = laterEntry(msg.entry);  // (only what the list shows is kept: the model's number, name, type and page)
+        if (!entry) return { error: "Nothing to save" };
+        return locked(async () => {
+          const { saved = [] } = await chrome.storage.local.get({ saved: [] });
+          const rest = saved.filter((x) => x.modelId !== entry.modelId);
+          await chrome.storage.local.set({ saved: msg.remove ? rest : [{ ...entry, added: Date.now() }, ...rest].slice(0, 200) });
+          return { ok: true };
+        });
+      }
+      case "urlPlan":
+        if (queueable({ kind: "url", url: msg.url, folder: msg.folder })) return { error: "Only a file on huggingface.co" };
+        return withComfy((base) => comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true } }));
       case "civarchive": return withComfy((base) => comfy.api(base, "/ext/civarchive", { method: "POST", body: { sha256: msg.sha256 }, timeout: 45000 }));
       case "enqueue": {
-        const out = await withQueue((q) => Q.enqueue(q, msg.item));
+        const out = await withQueue((q) => Q.enqueue(q, { ...msg.item, pageUrl: httpsOnly(msg.item.pageUrl) }));  // (the popup shows it as a link)
         pump();
         return { ok: true, item: out.item, added: out.added };
       }
@@ -704,9 +744,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           const { settings } = await load();
           patch.saved = settings.saved.filter((b) => b !== patch.forget);
           if (settings.base === patch.forget) patch.base = "";
-          // its permission goes too (loopback addresses are part of the extension itself)
-          if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(patch.forget)) {
-            chrome.permissions.remove({ origins: [patch.forget.replace(/\/$/, "") + "/*"] }).catch(() => {});
+          // its permission goes too (loopback addresses are part of the extension itself). It was asked for the host,
+          // whatever the port (the popup's Save), so that is what's given back, unless another saved address is on that host
+          const originOf = (b) => { try { return comfy.originPattern(b); } catch { return null; } };
+          const origin = originOf(patch.forget);
+          if (origin && !comfy.isLoopback(patch.forget) && !patch.saved.some((b) => originOf(b) === origin)) {
+            chrome.permissions.remove({ origins: [origin] }).catch(() => {});
           }
           delete patch.forget;
         }

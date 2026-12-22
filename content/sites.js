@@ -42,32 +42,8 @@
   const wrap = Object.assign(document.createElement("div"), { className: "wrap" });
   root.append(Object.assign(document.createElement("style"), { textContent: CSS }), wrap);
 
-  const h = (tag, attrs, ...kids) => {
-    const el = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v == null || v === false) continue;
-      if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-      else if (k === "class") el.className = v;
-      else if (k === "style") el.style.cssText = v;
-      else el.setAttribute(k, v === true ? "" : v);
-    }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
-    return el;
-  };
-  const fmtSize = (b) => {
-    if (!b) return "";
-    const u = ["B", "KB", "MB", "GB", "TB"];
-    let i = 0;
-    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-    return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
-  };
-  // after the extension is updated or reloaded, this page's script is cut off from it: say so once, plainly
-  const STALE_MSG = "Model Librarian for Chrome was updated: reload this page to use it again.";
-  const send = (msg) => new Promise((res) => {
-    if (!chrome.runtime?.id) return res({ error: STALE_MSG });
-    try { chrome.runtime.sendMessage(msg, (r) => res(chrome.runtime.lastError ? { error: /context invalidated/i.test(chrome.runtime.lastError.message) ? STALE_MSG : chrome.runtime.lastError.message } : r)); }
-    catch (e) { res({ error: /context invalidated/i.test(String(e.message || e)) ? STALE_MSG : String(e.message || e) }); }
-  });
+  // (the panel's building blocks and the list's keys: content/shared.js, which the tests check)
+  const { h, fmtSize, send, planKey, urlKey: keyOfUrl } = MLShared;
 
   // A model file's ComfyUI folder, guessed from its path (Comfy-Org repos use the folder names) and name.
   function guessFolder(path) {
@@ -104,8 +80,6 @@
     return null;
   }
 
-  const keyOfUrl = (url, folder) => `u:${url}|${folder}`.toLowerCase();
-  const planKey = (d) => `p:${d.folder}/${d.rel}`.toLowerCase();
   const stateLabel = (q, fallback) => {
     if (!q) return fallback;
     if (q.status === "downloading") return h("span", { class: "state" }, q.total ? `${Math.floor((100 * q.done) / q.total)}%` : "Starting…");
@@ -131,7 +105,7 @@
     const plan = s.plan || {};
     body.append(h("div", { class: "item" },
       h("div", { class: "meta" }, h("div", { class: "fn", title: p.path }, p.name), h("div", { class: "dim" }, p.repo, plan.size ? ` · ${fmtSize(plan.size)}` : ""),
-        plan.error ? h("div", { class: "err" }, plan.error) : null),
+        plan.error && !plan.offline ? h("div", { class: "err" }, plan.error) : null),  // (ComfyUI not running: said once, above)
       stateLabel(q, plan.status === "have" ? h("span", { class: "state ok" }, "✓ In your library")
         : h("button", { class: "dl", onclick: () => send({ type: "enqueue", item: { kind: "url", url: p.url, folder: s.folder, title: `${p.repo}: ${p.name}`, file: p.name, size: plan.size || null, pageUrl: p.url } }) }, "Download"))));
     body.append(h("div", { class: "row", style: "display:flex;align-items:center;gap:8px" }, h("span", { class: "dim" }, "Into"),
@@ -161,7 +135,8 @@
       s.files[sha] = { loading: true };
       send({ type: "civarchive", sha256: sha }).then((r) => {
         s.files[sha] = r || { error: "No answer" };
-        if ((!r || r.error) && !declined(r)) { // asked again later, waiting longer each time (not every 15 s for ever)
+        // (ComfyUI not running: not a failure, and asked again by itself when it's there)
+        if ((!r || r.error) && !declined(r) && !(r && r.offline)) { // asked again later, waiting longer each time (not every 15 s for ever)
           const tries = (s.retries[sha] = (s.retries[sha] || 0) + 1);
           if (tries <= 5) setTimeout(() => { if (s.files[sha] === r || !r) delete s.files[sha]; }, 15000 * 2 ** (tries - 1));
         }
@@ -185,6 +160,7 @@
       const r = s.files[sha] || { loading: true };
       const rows = [];
       if (r.loading) rows.push(h("div", { class: "dim" }, "Asking Model Librarian…"));
+      else if (r.offline) rows.push(h("div", { class: "dim" }, "Looked up when Model Librarian answers."));
       else if (r.error) rows.push(h("div", { class: declined(r) ? "dim" : "err" }, r.error));
       else if (r.status === "have") rows.push(h("div", { class: "ok" }, `✓ In your library: ${r.folder}/${r.rel}`));
       else if (r.status === "unknown" || r.status === "none") rows.push(h("div", { class: "dim" }, "No live copy to download."));
@@ -193,7 +169,7 @@
         rows.push(h("div", { class: "item" }, h("div", { class: "meta" }, h("div", { class: "fn" }, `Copy on ${d.via}`), h("div", { class: "dim" }, `${d.folder}/${d.rel}${d.size ? ` · ${fmtSize(d.size)}` : ""}`)),
           stateLabel(q, h("button", { class: "dl", onclick: () => send({ type: "enqueue", item: { kind: "plan", download: d, title: r.name ? `${r.name}${r.version ? ` — ${r.version}` : ""}` : d.rel, file: d.rel.split("/").pop(), size: d.size, pageUrl: location.href } }) }, "Download"))));
       }
-      for (const l of r.links || []) rows.push(h("a", { class: "lnk", href: l.url, target: "_blank", rel: "noopener noreferrer" }, `Copy on ${l.via} ↗`));
+      for (const l of r.links || []) if (/^https:\/\//i.test(String(l.url))) rows.push(h("a", { class: "lnk", href: l.url, target: "_blank", rel: "noopener noreferrer" }, `Copy on ${l.via} ↗`));
       body.append(h("div", { style: "display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid #2c2f37" },
         h("div", { class: "fn", title: sha }, r.name || label, r.removed ? h("span", { class: "warn" }, " · removed from CivitAI") : null), ...rows));
     }
@@ -250,7 +226,7 @@
       return;
     }
     const body = h("div", { class: "body" });
-    if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension and start when it is.`));
+    if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension until then.`));
     if (s.page.site === "hf") hfBody(body); else caBody(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
     const panel = h("div", { class: "panel" }, h("div", { class: "head" }, h("img", { class: "ic", src: ICON, alt: "" }), "Model Librarian", dot,

@@ -37,6 +37,70 @@ test("Model Librarian's answers: started, already here, and errors", () => {
   assert.deepEqual(Q.active(queue).map((x) => x.key), ["11:101"]);
 });
 
+test("an answer for an item cancelled, set for later or removed meanwhile changes nothing", () => {
+  let { queue } = Q.enqueue([], item(11, 101));
+  const started = { status: "started", dest: "D:/models/loras/x.safetensors", job: { id: "j1", done: 0, total: 1000 } };
+  const cancelled = Q.cancel(queue, "11:101");
+  assert.deepEqual(Q.applySend(cancelled, "11:101", started), cancelled, "cancelled while the request was on its way: it stays cancelled");
+  assert.deepEqual(Q.applySend(cancelled, "11:101", { error: "CivitAI said no" }), cancelled);
+  assert.deepEqual(Q.applySend([], "11:101", started), [], "removed meanwhile");
+  queue = Q.applySend(queue, "11:101", started);
+  assert.equal(queue[0].status, "downloading");
+  assert.deepEqual(Q.applySend(queue, "11:101", { error: "late" }), queue, "one already followed isn't turned into an error by a late answer");
+});
+
+test("collections are queued one at a time: a second one waits, and each page can say how its own went", () => {
+  const job = (n, page, ids, what = "models") => ({ started: n, host: "civitai.com", page, what, total: ids.length, pending: ids.map((id) => ({ id, versionId: null })), results: [] });
+  assert.equal(Q.collectBusy(null), false);
+  let c = Q.collectAdd(null, job(1, "/collections/1", ["a", "b"]));
+  assert.equal(c.started, 1);
+  assert.equal(Q.collectBusy(c), true);
+  assert.deepEqual([c.next, c.done], [[], []]);
+  // a second one while the first is being queued: it waits, and the first carries on (it used to be dropped)
+  c = Q.collectAdd(c, job(2, "/collections/2", ["x"]));
+  assert.equal(c.started, 1);
+  assert.deepEqual(c.pending.map((p) => p.id), ["a", "b"]);
+  assert.deepEqual(c.next.map((j) => j.started), [2]);
+  c = Q.collectAdd(c, job(3, "/collections/2", ["x", "y"]));  // (asked again from the same page: once in the line, the newer)
+  assert.deepEqual(c.next.map((j) => j.started), [3]);
+  assert.equal(Q.collectNext(c), c, "nothing moves up while one is being queued");
+  // model by model; a step of a collection that isn't the one being queued changes nothing
+  c = Q.collectStep(c, 1, { id: "a", name: "A", queued: true });
+  assert.equal(Q.collectStep(c, 99, { id: "zz" }), c);
+  c = Q.collectStep(c, 1, { id: "b", error: "CivitAI answered 500" });
+  assert.equal(Q.collectBusy(c), false);
+  assert.deepEqual(c.results.map((r) => r.id), ["a", "b"]);
+  assert.equal(Q.collectStep(c, 1, { id: "c" }), c, "nothing left to step");
+  // through: the waiting one takes its place, and the finished one is kept (bare) for its page to show
+  c = Q.collectNext(c);
+  assert.equal(c.started, 3);
+  assert.deepEqual(c.next, []);
+  assert.deepEqual(c.done.map((j) => [j.started, j.results.length, "next" in j, "done" in j]), [[1, 2, false, false]]);
+  c = Q.collectStep(Q.collectStep(c, 3, { id: "x", queued: true }), 3, { id: "y", queued: false });
+  assert.equal(Q.collectNext(c), c, "nothing waiting: the finished one stays where its page reads it");
+  // a new one after that starts at once; the page's own earlier one is replaced, not kept twice
+  c = Q.collectAdd(c, job(4, "/collections/1", ["a"], "updates"));
+  assert.equal(c.started, 4);
+  assert.deepEqual(c.done.map((j) => j.started), [3], "the one just finished is kept; this page's own older one gives way to the new");
+  // one asked for just as the one before got through, with another already waiting: the waiting one goes first, none is lost
+  let gap = Q.collectAdd(Q.collectAdd(null, job(1, "/collections/1", ["a"])), job(2, "/collections/2", ["x"]));
+  gap = Q.collectStep(gap, 1, { id: "a", queued: true });  // (1 is through, 2 not moved up yet)
+  assert.equal(Q.collectBusy(gap), false);
+  gap = Q.collectAdd(gap, job(3, "/collections/3", ["y"]));
+  assert.deepEqual([gap.started, gap.next.map((j) => j.started), gap.done.map((j) => j.started)], [2, [3], [1]]);
+  assert.equal(Q.collectHas(gap, 2) && Q.collectHas(gap, 3) && !Q.collectHas(gap, 1) && !Q.collectHas(null, 1), true);
+  // no more than a few are remembered, and no more than ten wait: the eleventh isn't taken, and that can be told
+  let many = Q.collectAdd(null, job(1, "/collections/0", ["a"]));
+  for (let i = 1; i <= 14; i++) many = Q.collectAdd(many, job(i + 1, `/collections/${i}`, ["a"]));
+  assert.equal(many.next.length, Q.COLLECT_WAITING);
+  assert.deepEqual(many.next.map((j) => j.started), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "the first ten keep their places");
+  assert.equal(Q.collectHas(many, 11), true);
+  assert.equal(Q.collectHas(many, 12), false, "the one that wasn't taken isn't said to be waiting");
+  assert.equal(Q.collectAdd(many, job(99, "/collections/99", ["a"])), many, "nothing changes when the line is full");
+  for (let i = 0; i < 8; i++) many = Q.collectNext(Q.collectStep(many, many.started, { id: "a", queued: true }));
+  assert.equal(many.done.length, Q.COLLECT_DONE);
+});
+
 test("a hiccup that keeps failing is reported after a few tries", () => {
   let { queue } = Q.enqueue([], item(31, null));
   for (let i = 0; i < Q.MAX_ATTEMPTS; i++) queue = Q.applySend(queue, "31:primary", { error: "timeout", transient: true });
@@ -83,15 +147,6 @@ test("retry, remove, clear finished, counts and the badge", () => {
   queue = Q.applySend(queue, "2:2", { error: "nope" });
   assert.deepEqual(Q.badge(queue), { text: "!", color: "#d9534f" });
   assert.deepEqual(Q.badge([]), { text: "", color: "#2f7cf6" });
-});
-
-test("a file's state on the model page: the queue, then the library", () => {
-  let { queue } = Q.enqueue([], item(11, 101));
-  assert.equal(Q.fileState(queue, 11, 101, true, "missing").status, "queued");
-  assert.equal(Q.fileState(queue, 12, 201, true, "have").status, "have");
-  assert.equal(Q.fileState(queue, 12, 202, false, null), null);
-  ({ queue } = Q.enqueue(queue, item(13, null)));
-  assert.equal(Q.fileState(queue, 13, 301, true, null).status, "queued", "a primary-file click covers the primary file");
 });
 
 test("companions (a text encoder or VAE a model needs) queue under their own key", () => {

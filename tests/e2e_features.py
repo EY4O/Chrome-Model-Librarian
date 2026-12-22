@@ -4,13 +4,17 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
   - "↑ Get update" on a card queues the newer version (without following the card's link), found through
     Model Librarian's lookup with your key when CivitAI's public API won't show the model
   - the card badges: a page sitting still isn't searched again and again; a card added later, or reused, gets its badge
-  - "Get all missing" on a collection runs in the background, with progress, to the end
+  - "Get all missing" on a collection runs in the background, with progress, to the end; a second collection asked for
+    meanwhile waits its turn, and both are queued in full
+  - a page's script asks only for what its own panel does: CivitAI's can't save pictures or change the settings,
+    HuggingFace's can't start a collection, and only a HuggingFace file can be queued by its address
   - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
   - the panel's "Get the missing ones when I download the model" box is kept, and the popup's box follows it
   - the panel and the card badges are closed to the page's own scripts: they can't read them or press their buttons
   - the version list (and HuggingFace's folder list) changed from the keyboard: the panel follows at once, the list keeps
     the focus, one click on Download gets what was picked, and an open list isn't closed by a redraw
   - CivArchive turned off in Model Librarian's Settings (a 409): said plainly on a CivArchive page, and not asked again and again
+  - a download cancelled while it was being handed to Model Librarian stays cancelled, and is stopped there too
   - the popup's Cancel cancels in Model Librarian; Retry carries on in Model Librarian when it still has the download
   - the right-click "Download with Model Librarian" menu is there
 
@@ -39,6 +43,7 @@ from e2e_util import OPEN, Own, R, key, open_panel, own_world, worker  # noqa: E
 CALLS = []
 CIVARCHIVE = {"off": True}
 CIVARCHIVE_OFF = "Asking CivArchive is turned off in Model Librarian's Settings"
+HELD = {"version": None, "seconds": 0.0}  # a version whose /ext/download answer is held back (time to cancel it meanwhile)
 SHA = "ab" * 32
 RAW_3003 ={"id": 3003, "name": "Paper Lantern", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
     {"id": 1, "name": "v2", "baseModel": "Krea 2", "files": [M.file(331, "paper_lantern_v2.safetensors", 0.2, ftype="Model")]},
@@ -57,6 +62,9 @@ async def ml(request: web.Request):
         return web.json_response(RAW_3003) if request.query.get("id") == "3003" else web.json_response({"error": "not found"}, status=404)
     if p.startswith("/sm-fetcher/jobs/") and p.endswith("/cancel"):
         return web.json_response({"ok": True})
+    if p == "/sm-fetcher/ext/download" and HELD["version"] and body.get("version_id") == HELD["version"]:
+        await asyncio.sleep(HELD["seconds"])
+        return web.json_response({"status": "started", "job": {"id": "job-late", "status": "queued", "done": 0, "total": 0}})
     if p.startswith("/sm-fetcher/jobs/") and p.endswith("/retry"):
         return web.json_response({"job": {"id": "job-resumed", "status": "queued", "done": 0, "total": 0}})
     if p == "/sm-fetcher/ext/lookup":  # (the body is read above: answered here from the sample data)
@@ -70,8 +78,13 @@ async def ml(request: web.Request):
     return await M.ml(request)
 
 
+SLOW = {"api": 0.0}  # seconds CivitAI's API answers are held back (to watch one collection wait for another)
+
+
 async def sites(request: web.Request):
     """The staged sites, plus a collection page (/collections/<id>) with the same sample cards, and a CivArchive file page."""
+    if request.path.startswith("/api/v1/models/") and SLOW["api"]:
+        await asyncio.sleep(SLOW["api"])
     if (request.host or "").split(":")[0] == "civarchive.com":
         return M.page("Lumen XL - CivArchive", f"<h1>Lumen XL</h1><p>SHA256 {SHA}</p>", site="Sample archive") if request.path == f"/sha256/{SHA}" else web.Response(status=404)
     if request.path.startswith("/collections/"):
@@ -213,6 +226,39 @@ async def run(check):
         summary = next((l for l in text.splitlines() if re.match(r"^\d+ queued", l)), "")
         check(bool(summary), f"  the panel shows the outcome ({summary!r})")
 
+        # ---- one collection at a time: this page's, asked for while another is still being queued, waits its turn
+        # (it used to take the other's place, whose remaining models were then never queued)
+        ids = [str(i) for i, _, _ in M.CARDS][:3]
+        SLOW["api"] = 0.5
+        ask = "chrome.runtime.sendMessage({ type: 'getModels', host: 'civitai.com', page: '%s', what: 'models', items: %s })"
+        both = await pop.js(f"(async () => [await {ask % ('/collections/78', json.dumps([{'id': i} for i in ids]))}, await {ask % ('/collections/77', json.dumps([{'id': ids[0]}]))}])()")
+        check(bool(both) and both[0].get("started") is True and both[1].get("waiting") is True, f"collections are queued one at a time: a second one waits ({both})")
+        saw_waiting = ""
+        for _ in range(200):
+            st = await pop.js("chrome.storage.local.get({ collect: null }).then((s) => s.collect)")
+            text = await x.js(f"{R}.querySelector('.body')?.innerText || ''")
+            saw_waiting = saw_waiting or next((l for l in text.splitlines() if "Another collection is still being queued" in l), "")
+            if st and st["page"] == "/collections/77" and not st["pending"]:
+                break
+            await asyncio.sleep(0.1)
+        SLOW["api"] = 0.0
+        before = (st or {}).get("done") or [{}]
+        check(bool(st) and st["page"] == "/collections/77" and len(st["results"]) == 1 and before[0].get("page") == "/collections/78"
+              and len(before[0].get("results", [])) == 3 and not before[0].get("pending"),
+              f"  both are queued in full, the first to its end ({len(before[0].get('results', []))} of 3), then this page's ({len(st['results']) if st else 0} of 1)")
+        check(bool(saw_waiting), f"  the panel says its own is waiting ({saw_waiting!r})")
+        await asyncio.sleep(0.6)
+        text = await x.js(f"{R}.querySelector('.body')?.innerText || ''")
+        check("Another collection" not in text and any(re.match(r"^\d+ (queued|already)", l) or "already" in l for l in text.splitlines()),
+              f"  and then how its own went ({next((l for l in text.splitlines() if 'queued' in l or 'already' in l), '')!r})")
+
+        # ---- a page's script asks only for what its own panel does (a page that got hold of it can't do more)
+        refused = [await x.js("chrome.runtime.sendMessage(%s).then((r) => (r && r.error) || 'answered')" % m) for m in (
+            "{ type: 'gallerySave', items: [{ src: 'https://civitai.com/samples/1.jpg' }] }", "{ type: 'settings', base: 'http://127.0.0.1:1' }",
+            "{ type: 'charSave', post: {}, drafts: [] }", "{ type: 'clear' }")]
+        check(refused == ["not from this page"] * 4, f"CivitAI's script can't save pictures or characters, or change the settings or the list ({refused})")
+        check(await pop.js("chrome.storage.local.get({ settings: {} }).then((s) => s.settings.base)") == M.ML, "  the settings are as they were")
+
         # ---- the open panel stays where you scrolled it when it's drawn again (every step of a download does that)
         await c.call("Emulation.setDeviceMetricsOverride", width=1280, height=380, deviceScaleFactor=2, mobile=False)  # (short: the panel scrolls)
         await asyncio.sleep(0.4)
@@ -224,6 +270,12 @@ async def run(check):
         await open_panel(x, f"{R}.querySelector('.item button.dl, .item .state')")
         room, top, redrawn, now = await scrolled_then_redrawn(x, pop)
         check(top > 20 and redrawn and now == top, f"  and so does the HuggingFace one ({top} -> {now}; drawn again: {redrawn})")
+        refused = [await x.js("chrome.runtime.sendMessage(%s).then((r) => (r && r.error) || 'answered')" % m) for m in (
+            "{ type: 'getModels', host: 'civitai.com', page: '/collections/1', items: [{ id: '1' }] }", "{ type: 'gallerySave', items: [{ src: 'https://huggingface.co/x.png' }] }",
+            "{ type: 'enqueue', item: { kind: 'url', url: 'https://example.com/x.safetensors', folder: 'loras' } }",
+            "{ type: 'enqueue', item: { kind: 'plan', download: { url: 'http://example.com/x.safetensors', folder: 'loras', rel: 'x.safetensors' } } }")]
+        check(refused == ["not from this page", "not from this page", "Only a file on huggingface.co", "Only https:// downloads"],
+              f"HuggingFace's script can't start a collection or save pictures, and queues only a HuggingFace file by its address ({refused})")
         # ---- its folder list, changed from the keyboard (the list keeps the focus): the next click downloads into that folder
         lst = f"{R}.querySelector('select[data-list=folder]')"
         was = await x.js(f"{lst}.focus(); {lst}.value")
@@ -318,6 +370,25 @@ async def run(check):
         check(len(called("POST", "/sm-fetcher/ext/civarchive")) == 2, "  the panel opened again asks again (the setting may have changed)")
         await ws.close()
 
+        # ---- cancelled while it was being handed to Model Librarian (its answer still on the way): it stays cancelled,
+        # and the download Model Librarian started meanwhile is stopped there too (it used to turn back into "downloading")
+        HELD.update(version=2, seconds=2.5)
+        await pop.js("chrome.runtime.sendMessage({ type: 'enqueue', item: { versionId: 2, fileId: 332, title: 'Paper Lantern — v1', file: 'paper_lantern_v1.safetensors' } })")
+        for _ in range(60):
+            if called("POST", "/sm-fetcher/ext/download", version_id=2):
+                break
+            await asyncio.sleep(0.1)
+        r = await pop.js("chrome.runtime.sendMessage({ type: 'cancel', key: '2:332' })")
+        for _ in range(80):
+            if called("POST", "/sm-fetcher/jobs/job-late/cancel"):
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)
+        it = next((x for x in await pop.js(queue) if x["key"] == "2:332"), {})
+        HELD.update(version=None)
+        check(bool(r) and r.get("ok") and it.get("status") == "cancelled" and not it.get("jobId") and bool(called("POST", "/sm-fetcher/jobs/job-late/cancel")),
+              f"cancelled while it was being handed over: it stays cancelled, and Model Librarian is told to stop it ({it.get('status')}, {it.get('jobId')})")
+
         # ---- popup: Cancel in Model Librarian; Retry carries on there
         for _ in range(40):
             q = await pop.js(queue)
@@ -331,13 +402,20 @@ async def run(check):
               "popup Cancel: cancelled in Model Librarian, and here")
         swws = await M.websockets.connect(sw["webSocketDebuggerUrl"], max_size=None)
         swc = M.CDP(swws)
-        await swc.js(f"""chrome.storage.local.get({{ queue: [] }}).then(({{ queue }}) => chrome.storage.local.set({{ queue: queue.map((x) => x.key === '{item['key']}'
-            ? {{ ...x, status: 'error', jobId: 'job-broken', error: 'Interrupted (ComfyUI restarted)' }} : x) }}))""")
+        # (the worker writes the list every two seconds while it follows the other downloads, and this write isn't under
+        # its lock: one of ours that it wrote over is made again, until it has stayed)
+        for _ in range(10):
+            await swc.js(f"""chrome.storage.local.get({{ queue: [] }}).then(({{ queue }}) => chrome.storage.local.set({{ queue: queue.map((x) => x.key === '{item['key']}'
+                ? {{ ...x, status: 'error', jobId: 'job-broken', error: 'Interrupted (ComfyUI restarted)' }} : x) }}))""")
+            await asyncio.sleep(0.4)
+            it = next(x for x in await pop.js(queue) if x["key"] == item["key"])
+            if it["status"] == "error" and it["jobId"] == "job-broken":
+                break
         r = await pop.js(f"chrome.runtime.sendMessage({{ type: 'retry', key: '{item['key']}' }})")
         q = await pop.js(queue)
         it = next(x for x in q if x["key"] == item["key"])
         check(r.get("resumed") and called("POST", "/sm-fetcher/jobs/job-broken/retry") and it["status"] == "downloading" and it["jobId"] == "job-resumed",
-              f"popup Retry: carried on in Model Librarian ({it['status']}, {it['jobId']})")
+              f"popup Retry: carried on in Model Librarian ({it['status']}, {it['jobId']}; answered {r})")
         # ---- the right-click menu is registered
         menu = await swc.js("new Promise((r) => chrome.contextMenus.update('ml-download', {}, () => r(!chrome.runtime.lastError)))")
         check(menu, "right-click: the Download with Model Librarian menu is there")

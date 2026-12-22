@@ -6,12 +6,14 @@
   if (window.__mlGallery) return;
   window.__mlGallery = true;
 
-  const host = location.hostname;
+  // (which site this is, and the names its pictures are saved under: content/shared.js, which the tests check)
+  const { siteOf, booruName, tweetName, deviationName } = MLShared;
   const MIN = 150;  // pictures smaller than this (avatars, icons) get no button
   const ext = (u, d = ".jpg") => { const m = String(u).split(/[?#]/)[0].match(/\.([A-Za-z0-9]{2,5})$/); return m ? "." + m[1].toLowerCase() : d; };
   const text = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
   const meta = (p, doc = document) => doc.querySelector(`meta[property="${p}"], meta[name="${p}"]`)?.content || "";
-  const plain = (html) => { const d = document.createElement("div"); d.innerHTML = String(html || "").replace(/<br\s*\/?>/gi, "\n"); return d.textContent.trim(); };
+  // (read in a document of its own, where nothing loads or runs: a description's pictures and handlers stay out of this page)
+  const plain = (html) => new DOMParser().parseFromString(String(html || "").replace(/<br\s*\/?>/gi, "\n"), "text/html").body.textContent.trim();
   const json = async (url) => { const r = await fetch(url, { credentials: "include" }); if (!r.ok) throw new Error(`${r.status}`); return r.json(); };
   const page = async (url) => new DOMParser().parseFromString(await (await fetch(url, { credentials: "include" })).text(), "text/html");
   const abs = (u, base = location.href) => { try { return new URL(u, base).toString(); } catch { return u; } };
@@ -54,10 +56,7 @@
         const u = new URL(img.src);
         u.searchParams.set("name", "orig");
         const fmt = u.searchParams.get("format") || "jpg";
-        const p = (n) => String(n).padStart(2, "0");
-        const d = s.when ? new Date(s.when) : null;
-        const stamp = d ? `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}_${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}` : "00000000_000000";
-        return { src: u.toString(), thumb: img.src, name: `${s.handle}-${s.id}-${stamp}-img${i + 1}.${fmt}`, page: `https://x.com/${s.handle}/status/${s.id}`,
+        return { src: u.toString(), thumb: img.src, name: tweetName(s.handle, s.id, s.when, i + 1, "." + fmt), page: `https://x.com/${s.handle}/status/${s.id}`,
           site: "x", post: s.id, artist: s.handle, artist_url: `https://x.com/${s.handle}`, title: words.slice(0, 200), description: words.length > 200 ? words : "",
           tags: (words.match(/#[\p{L}\p{N}_]+/gu) || []).map((t) => t.slice(1)) };
       });
@@ -80,7 +79,7 @@
       const src = (img && img.src) || meta("og:image", doc);
       if (!src) return [];
       const title = meta("og:title", doc).replace(/ by .+? on DeviantArt$/i, "") || slug.replace(/-/g, " ");
-      return [{ src, thumb: src, name: `${slug.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_by_${artist.toLowerCase()}_d${Number(id).toString(36)}${ext(src)}`,
+      return [{ src, thumb: src, name: deviationName(slug, artist, id, ext(src)),
         page: `https://www.deviantart.com/${artist}/art/${slug}-${id}`, site: "deviantart", post: id, artist, artist_url: `https://www.deviantart.com/${artist}`,
         title, description: meta("og:description", doc), tags: [...doc.querySelectorAll("a[href*='/tag/']")].map(text).filter((t) => t && t.length < 60) }];
     },
@@ -95,16 +94,12 @@
   // Danbooru and e621 say it all as JSON; Gelbooru, Safebooru, yande.re and Konachan are read from the post's page
   const booru = {
     tag: (doc, type) => [...doc.querySelectorAll(`li.tag-type-${type}`)].map((li) => text([...li.querySelectorAll("a[href*='tags=']")].pop())).filter(Boolean),
-    named(md5, e, artist, character) {
-      const t = (s) => String(s || "").replace(/\s+/g, "_").replace(/[^\w()'-]+/g, "").slice(0, 60);
-      return artist ? `__${character ? t(character) + "_" : ""}drawn_by_${t(artist)}__${md5}${e}` : `${md5}${e}`;
-    },
     // (Danbooru's and e621's safe-mode mirrors, safebooru.donmai.us and e926.net, are the same posts under the same numbers:
     // the page is the one you saved from, the site the one the Gallery knows)
     async danbooru(id) {
       const p = await json(`/posts/${id}.json`);
       const artist = (p.tag_string_artist || "").split(" ")[0];
-      return [{ src: p.file_url, thumb: p.preview_file_url || p.file_url, name: this.named(p.md5, "." + p.file_ext, artist, (p.tag_string_character || "").split(" ")[0]),
+      return [{ src: p.file_url, thumb: p.preview_file_url || p.file_url, name: booruName(p.md5, "." + p.file_ext, artist, (p.tag_string_character || "").split(" ")[0]),
         page: `${location.origin}/posts/${id}`, site: "danbooru", post: String(id), artist: artist.replace(/_/g, " "),
         artist_url: artist ? `https://danbooru.donmai.us/artists/show_or_new?name=${encodeURIComponent(artist)}` : undefined,
         tags: [p.tag_string_character, p.tag_string_copyright, p.tag_string_general].join(" ").split(" ").filter(Boolean).map((t) => t.replace(/_/g, " ")),
@@ -113,7 +108,7 @@
     async e621(id) {
       const { post: p } = await json(`/posts/${id}.json`);
       const artist = (p.tags.artist || []).find((a) => !["conditional_dnp", "sound_warning", "unknown_artist"].includes(a)) || "";
-      return [{ src: p.file.url, thumb: p.preview?.url || p.file.url, name: this.named(p.file.md5, "." + p.file.ext, artist), page: `${location.origin}/posts/${id}`,
+      return [{ src: p.file.url, thumb: p.preview?.url || p.file.url, name: booruName(p.file.md5, "." + p.file.ext, artist), page: `${location.origin}/posts/${id}`,
         site: "e621", post: String(id), artist: artist.replace(/_/g, " "), description: p.description || "",
         tags: [...(p.tags.character || []), ...(p.tags.species || []), ...(p.tags.general || [])].map((t) => t.replace(/_/g, " ")) }];
     },
@@ -126,11 +121,10 @@
       const artist = this.tag(doc, "artist")[0] || "";
       const src = abs(orig, url);
       const md5 = (src.match(/([0-9a-f]{32})/) || [])[1];
-      return [{ src, thumb: src, name: md5 ? this.named(md5, ext(src), artist, this.tag(doc, "character")[0]) : undefined, page: url, site, post: id,
+      return [{ src, thumb: src, name: md5 ? booruName(md5, ext(src), artist, this.tag(doc, "character")[0]) : undefined, page: url, site, post: id,
         artist: artist.replace(/_/g, " "), tags: [...this.tag(doc, "character"), ...this.tag(doc, "copyright"), ...this.tag(doc, "general")].map((t) => t.replace(/_/g, " ")) }];
     },
-    site: () => ({ "danbooru.donmai.us": "danbooru", "safebooru.donmai.us": "danbooru", "e621.net": "e621", "e926.net": "e621", "gelbooru.com": "gelbooru",
-      "safebooru.org": "safebooru", "yande.re": "yandere", "konachan.com": "konachan", "konachan.net": "konachan" })[host],
+    site: () => siteOf(location.href),
     idOf(href) {
       const u = new URL(href, location.href);
       return u.searchParams.get("id") || (u.pathname.match(/\/posts?\/(?:show\/)?(\d+)/) || [])[1];
@@ -177,10 +171,8 @@
     async all() { return this.where(location.href).length ? this.read(location.href) : []; },
   };
 
-  const READERS = { "www.pixiv.net": pixiv, "x.com": x, "twitter.com": x, "mobile.twitter.com": x, "www.deviantart.com": deviantart, "pawchive.pw": pawchive,
-    "danbooru.donmai.us": booru, "safebooru.donmai.us": booru, "e621.net": booru, "e926.net": booru, "gelbooru.com": booru, "safebooru.org": booru,
-    "yande.re": booru, "konachan.com": booru, "konachan.net": booru };
-  const reader = READERS[host];
+  const site = siteOf(location.href);  // (the boorus are read alike; the others each have a reader of their own)
+  const reader = { pixiv, x, deviantart, pawchive }[site] || (site ? booru : null);
   if (!reader) return;
 
   // a picture the reader can't place (an odd page), or whose post couldn't be read (the site changed, or didn't answer):
@@ -263,8 +255,10 @@
     const r = await send({ type: "gallerySave", items });
     if (r === STALE) return stale();
     const shown = r && r.saved ? AS_SHOWN[items[0].asShown] : null;  // (not the post's own picture: said, not passed off as one)
-    label.textContent = r && r.saved ? (shown ? "Saved as shown" : r.saved > 1 ? `Saved ${r.saved}` : "Saved ✓") : "Didn't save";
-    btn.title = r && r.error ? r.error : shown || TITLE;
+    // (saved, but the note beside it couldn't be written: the Gallery won't know its artist, title or tags)
+    const bare = r && r.saved && r.bare ? "Saved, but without its artist, title or tags: the note beside the picture couldn't be written." : null;
+    label.textContent = r && r.saved ? (shown ? "Saved as shown" : bare ? "Saved, no details" : r.saved > 1 ? `Saved ${r.saved}` : "Saved ✓") : "Didn't save";
+    btn.title = r && r.error ? r.error : shown || bare || TITLE;
   });
 
   // ---------------------------------------------------------------- what the right-click menu and the popup ask

@@ -1,15 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseModelPage, normalizeModel, fileLabel, fetchModel, fmtSize } from "../lib/civitai.js";
-
-test("model pages on every CivitAI host", () => {
-  assert.deepEqual(parseModelPage("https://civitai.com/models/12345/paper-cut?modelVersionId=678"), { host: "civitai.com", modelId: 12345, versionId: 678 });
-  assert.deepEqual(parseModelPage("https://civitai.red/models/9"), { host: "civitai.red", modelId: 9, versionId: null });
-  assert.deepEqual(parseModelPage("https://www.civitai.com/models/9?modelVersionId=abc"), { host: "civitai.com", modelId: 9, versionId: null });
-  assert.equal(parseModelPage("https://civitai.com/images/123"), null);
-  assert.equal(parseModelPage("https://example.com/models/1"), null);
-  assert.equal(parseModelPage("not a url"), null);
-});
+import { normalizeModel, fileLabel, fetchModel, fmtSize } from "../lib/civitai.js";
 
 const MODEL = {
   id: 1, name: "Aurora", type: "Checkpoint", creator: { username: "maker" },
@@ -54,6 +45,13 @@ test("the page's own host first, civitai.com when that fails", async () => {
   assert.deepEqual(asked, ["civitai.red", "civitai.com"]);
   assert.equal(m.name, "Aurora");
   await assert.rejects(fetchModel("civitai.com", 1, async () => ({ ok: false, status: 404 })), /doesn't have this model/);
+  // only a CivitAI host and a model's number are ever asked
+  asked.length = 0;
+  for (const [host, id] of [["example.com", 1], ["civitai.com.example.com", 1], ["civitai.com/x", 1], ["civitai.com", "1/../../images/2"], ["civitai.com", "1?x=1"], ["", 1], ["civitai.com", null]]) {
+    await assert.rejects(fetchModel(host, id, fake), /Not a CivitAI model/, `${host} ${id}`);
+  }
+  assert.deepEqual(asked, [], "nothing was fetched");
+  assert.equal((await fetchModel("civitai.green", "12", fake)).name, "Aurora");
 });
 
 test("sizes", () => {
