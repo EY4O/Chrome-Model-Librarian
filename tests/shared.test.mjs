@@ -96,3 +96,64 @@ test("a page's panel finds its downloads under the keys the list files them unde
   for (const b of [1, 512, 1024, 1536, 150 * 1024 ** 2, 6.5 * 1024 ** 3, 3 * 1024 ** 4]) assert.equal(S.fmtSize(b), fmtSize(b), String(b));
   assert.equal(S.fmtSize(0), "", "a size that isn't known isn't shown in a panel");
 });
+
+test("HuggingFace pages the panel has something for: a model file, a repository, one of its folders", () => {
+  const file = S.hfPage("https://huggingface.co/sample-org/aurora-diffusion/blob/main/split_files/text_encoders/te%20fp8.safetensors?download=true");
+  assert.deepEqual(file, { site: "hf", url: "https://huggingface.co/sample-org/aurora-diffusion/blob/main/split_files/text_encoders/te%20fp8.safetensors",
+    repo: "sample-org/aurora-diffusion", path: "split_files/text_encoders/te fp8.safetensors", name: "te fp8.safetensors" });
+  assert.equal(S.hfPage("https://huggingface.co/a/b/resolve/main/x.gguf").site, "hf");
+  assert.equal(S.hfPage("https://huggingface.co/a/b/blob/main/README.md"), null, "not a model file");
+  assert.equal(S.hfPage("https://huggingface.co/a/b/blob/main/bad%escape.safetensors").path, "bad%escape.safetensors");
+  // a repository's front page, and its Files tab (a branch, a folder of it)
+  assert.deepEqual(S.hfPage("https://huggingface.co/sample-org/aurora-diffusion"), { site: "hfrepo", repo: "sample-org/aurora-diffusion", rev: "main", dir: "" });
+  assert.deepEqual(S.hfPage("https://huggingface.co/sample-org/aurora-diffusion/"), { site: "hfrepo", repo: "sample-org/aurora-diffusion", rev: "main", dir: "" });
+  assert.deepEqual(S.hfPage("https://huggingface.co/a/b/tree/main"), { site: "hfrepo", repo: "a/b", rev: "main", dir: "" });
+  assert.deepEqual(S.hfPage("https://huggingface.co/a/b/tree/refs%2Fpr%2F3/split_files/my%20vae"), { site: "hfrepo", repo: "a/b", rev: "refs/pr/3", dir: "split_files/my vae" });
+  // not a repository: the site's own sections, a user's page, a repository's other tabs, another site
+  for (const u of ["https://huggingface.co/datasets/a/b", "https://huggingface.co/spaces/a/b", "https://huggingface.co/docs/hub", "https://huggingface.co/blog/some-post",
+    "https://huggingface.co/sample-org", "https://huggingface.co/", "https://huggingface.co/models?search=x", "https://huggingface.co/a/b/discussions",
+    "https://huggingface.co/a/b/commits/main", "https://huggingface.co/settings/tokens", "https://huggingface.co/datasets/a/b/blob/main/x.safetensors",
+    "https://huggingface.co.evil.example/a/b", "https://evil.example/huggingface.co/a/b", "https://huggingface.co/a%2Fb/c", "not an address"]) {
+    assert.equal(S.hfPage(u), null, u);
+  }
+  assert.equal(S.hfPage("https://huggingface.co./a/b").site, "hfrepo");
+});
+
+test("a HuggingFace repository's file list: where it is asked, the model files in it, where it goes on", () => {
+  assert.equal(S.hfTreeUrl({ repo: "a/b", rev: "main", dir: "" }), "https://huggingface.co/api/models/a/b/tree/main?recursive=true");
+  assert.equal(S.hfTreeUrl({ repo: "a/b", rev: "refs/pr/3", dir: "split files/vae" }), "https://huggingface.co/api/models/a/b/tree/refs%2Fpr%2F3/split%20files/vae?recursive=true");
+  assert.equal(S.hfFileUrl("a/b", "main", "split_files/vae/my vae#1.safetensors"), "https://huggingface.co/a/b/blob/main/split_files/vae/my%20vae%231.safetensors");
+  // a file's page as listed is the page the panel knows as that file's (one entry in the download list, whichever page queued it)
+  const url = S.hfFileUrl("sample-org/aurora-diffusion", "main", "split_files/text_encoders/sample_te_fp8.safetensors");
+  assert.equal(S.hfPage(url).url, url);
+  const sha = "ab".repeat(32);
+  const files = S.hfModelFiles([
+    { type: "file", oid: "1", size: 1519, path: ".gitattributes" }, { type: "file", oid: "2", size: 3172, path: "README.md" },
+    { type: "directory", oid: "3", size: 0, path: "vae.safetensors" },
+    { type: "file", oid: "4", size: 134, lfs: { oid: sha.toUpperCase(), size: 334643268, pointerSize: 134 }, path: "vae/sdxl_vae.safetensors" },
+    { type: "file", oid: "5", size: 2048, path: "tiny.gguf" }, { type: "file", oid: "6", size: 9, lfs: { oid: "not a hash", size: "x" }, path: "odd.ckpt" },
+    null, "x", { type: "file", path: 7 }, { type: "file", path: "a/".repeat(250) + "x.safetensors" },
+  ]);
+  assert.deepEqual(files, [
+    { path: "vae/sdxl_vae.safetensors", name: "sdxl_vae.safetensors", size: 334643268, sha },
+    { path: "tiny.gguf", name: "tiny.gguf", size: 2048, sha: null },
+    { path: "odd.ckpt", name: "odd.ckpt", size: 9, sha: null },
+  ]);
+  assert.deepEqual(S.hfModelFiles({ error: "Repository not found" }), []);
+  const next = "https://huggingface.co/api/models/a/b/tree/main?expand=false&recursive=true&limit=2&cursor=abc%3D";
+  assert.equal(S.hfNext(`<${next}>; rel="next"`), next);
+  assert.equal(S.hfNext(`<https://huggingface.co/api/models/a/b/tree/main?cursor=1>; rel="prev", <${next}>; rel=next`), next, "the one named next, not the first one");
+  assert.equal(S.hfNext(null), null);
+  assert.equal(S.hfNext('<https://evil.example/api/models/a/b/tree/main?cursor=1>; rel="next"'), null, "another site isn't followed");
+  assert.equal(S.hfNext('<https://huggingface.co/logout>; rel="next"'), null, "nor another part of HuggingFace");
+});
+
+test("a model file's ComfyUI folder, guessed from its path and name", () => {
+  for (const [path, folder] of [["split_files/text_encoders/x.safetensors", "text_encoders"], ["unet/model.safetensors", "diffusion_models"], ["clip/model.safetensors", "text_encoders"],
+    ["sdxl_vae.safetensors", "vae"], ["style_lora_v2.safetensors", "loras"], ["t5xxl_fp8.safetensors", "text_encoders"], ["control_canny.safetensors", "controlnet"],
+    ["4x_esrgan.pth", "upscale_models"], ["model-Q4_K_M.gguf", "diffusion_models"], ["aurora_v3.safetensors", "checkpoints"], ["", "checkpoints"]]) {
+    assert.equal(S.guessFolder(path), folder, path);
+  }
+  assert.ok(S.FOLDERS.includes("checkpoints") && S.FOLDERS.includes("vae"));
+  assert.ok(S.MODEL_EXT.test("x.SAFETENSORS") && !S.MODEL_EXT.test("x.safetensors.txt"));
+});

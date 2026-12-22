@@ -1,6 +1,6 @@
 // The toolbar popup: is ComfyUI there, the download queue with progress, and the ComfyUI address.
 import { fmtSize } from "./lib/civitai.js";
-import { isLoopback, normalizeBase, originPattern } from "./lib/comfy.js";
+import { ML_PAGE, howToGet, isLoopback, normalizeBase, originPattern } from "./lib/comfy.js";
 import { saveStatus } from "./lib/gallery.js";
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +40,8 @@ function render({ queue, conn, settings }) {
         `Model Librarian ${conn.version}${conn.freeBytes != null ? ` · ${fmtSize(conn.freeBytes)} free in the models folder` : ""}`,
         conn.civitaiKey ? null : " · no CivitAI key set (some models need one)"))
     : h("div", null, h("span", { class: "warn" }, "● "), conn.error || "Looking for ComfyUI…",
+        // ComfyUI answered, without Model Librarian or with one too old: where it comes from
+        howToGet(conn.need) ? h("div", { class: "dim how" }, howToGet(conn.need), " ", h("a", { href: ML_PAGE, target: "_blank" }, "Model Librarian on GitHub")) : null,
         h("div", { class: "dim" }, "Downloads you click wait here and start as soon as ComfyUI is running with Model Librarian."),
         h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "small ghost", onclick: check }, "Check now"))));
   $("notify").checked = settings.notify !== false;
@@ -78,7 +80,8 @@ function drawTargets(settings) {
   $("targets").replaceChildren(radio("", "Find it", "first one answering"),
     ...bases.map((b) => {
       const f = found.find((x) => x.base === b);
-      return radio(b, b.replace(/^https?:\/\//, ""), f ? (f.ok ? `Model Librarian ${f.version}` : "not answering") : "", (settings.saved || []).includes(b));
+      const note = !f ? "" : f.ok ? `Model Librarian ${f.version}` : f.need === "update" ? "Model Librarian too old" : f.need === "get" ? "no Model Librarian" : "not answering";
+      return radio(b, b.replace(/^https?:\/\//, ""), note, (settings.saved || []).includes(b));
     }));
 }
 async function scan() { const r = await send({ type: "scan" }); found = Array.isArray(r) ? r : []; refresh(); }

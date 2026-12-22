@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeBase, isLoopback, originPattern, candidates, newer, api, detect, MIN_ML } from "../lib/comfy.js";
+import { normalizeBase, isLoopback, originPattern, candidates, newer, api, detect, howToGet, ML_PAGE, MIN_ML } from "../lib/comfy.js";
 
 const res = (status, body) => ({ status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) });
 
@@ -51,11 +51,14 @@ test("detect: the first port with Model Librarian, or why not", async () => {
   r = await detect("", async (url) => (url.startsWith("http://127.0.0.1:8188") ? res(404, "Not Found") : Promise.reject(new TypeError("refused"))));
   assert.equal(r.ok, false);
   assert.match(r.error, /without Model Librarian/);
+  assert.equal(r.need, "get");  // (not installed, or too old to say its version: where to get it is said)
   r = await detect("", async () => res(200, { app: "model-librarian", version: "1.9.0" }));
   assert.equal(r.ok, false);
   assert.match(r.error, new RegExp(`update it to ${MIN_ML.replace(/\./g, "\\.")}`));
+  assert.equal(r.need, "update");
   r = await detect("http://127.0.0.1:9999", async () => { throw new TypeError("refused"); });
   assert.equal(r.error, "ComfyUI isn't running at http://127.0.0.1:9999");
+  assert.equal(r.need, undefined);  // (nothing to get: ComfyUI itself isn't there)
   // an old Model Librarian on one port doesn't hide a newer one on another (two ComfyUIs, one kept up to date)
   const two = { "http://127.0.0.1:8188": res(200, { app: "model-librarian", version: "1.9.0" }), "http://127.0.0.1:8000": res(200, { app: "model-librarian", version: "1.20.0" }) };
   r = await detect("", async (url) => two[new URL(url).origin] || Promise.reject(new TypeError("refused")));
@@ -65,4 +68,12 @@ test("detect: the first port with Model Librarian, or why not", async () => {
   r = await detect("", async (url) => (url.startsWith("http://127.0.0.1:8188") ? res(404, "Not Found") : url.startsWith("http://127.0.0.1:8000") ? res(200, { app: "model-librarian", version: "1.9.0" }) : Promise.reject(new TypeError("refused"))));
   assert.match(r.error, /Model Librarian 1\.9\.0 is too old/);
   assert.equal(r.base, "http://127.0.0.1:8000");
+});
+
+test("howToGet: where Model Librarian comes from, only when that is what's missing", () => {
+  assert.match(howToGet("get"), /open Manager.*install it.*restart ComfyUI/);
+  assert.match(howToGet("update"), /open Manager.*update it.*restart ComfyUI/);
+  assert.equal(howToGet(undefined), "");
+  assert.equal(howToGet("something else"), "");
+  assert.match(ML_PAGE, /^https:\/\/github\.com\/[^/]+\/ComfyUI-Model-Librarian$/);
 });

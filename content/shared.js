@@ -65,6 +65,76 @@ globalThis.MLShared = (() => {
     return { kind: "model", host, modelId: Number(m[1]), versionId: v && /^\d+$/.test(v) ? Number(v) : null };
   }
 
+  // ---------------------------------------------------------------- HuggingFace pages and files
+  const FOLDERS = ["checkpoints", "diffusion_models", "loras", "text_encoders", "vae", "clip_vision", "controlnet", "upscale_models",
+    "embeddings", "model_patches", "audio_encoders", "style_models"];
+  const MODEL_EXT = /\.(safetensors|sft|gguf|ckpt|pt|pth|bin)$/i;
+  // A model file's ComfyUI folder, guessed from its path (Comfy-Org repos use the folder names) and name.
+  function guessFolder(path) {
+    const p = String(path || "").toLowerCase();
+    const seg = FOLDERS.find((f) => p.split("/").includes(f)) || (p.split("/").includes("unet") ? "diffusion_models" : p.split("/").includes("clip") ? "text_encoders" : null);
+    if (seg) return seg;
+    const n = p.split("/").pop();
+    if (/vae/.test(n)) return "vae";
+    if (/lora|lycoris|locon/.test(n)) return "loras";
+    if (/(^|[_-])(t5|umt5|clip_[lg]|qwen.*vl|gemma|llama|text_?enc)/.test(n)) return "text_encoders";
+    if (/controlnet|control_/.test(n)) return "controlnet";
+    if (/esrgan|upscale|\dx[_-]/.test(n)) return "upscale_models";
+    if (n.endsWith(".gguf")) return "diffusion_models";
+    return "checkpoints";
+  }
+  // huggingface.co's own sections: the first part of an address that isn't a user or an organization
+  const HF_SECTIONS = new Set(["datasets", "spaces", "models", "docs", "blog", "settings", "organizations", "collections", "papers", "posts",
+    "learn", "tasks", "new", "join", "login", "logout", "pricing", "enterprise", "api", "chat", "changelog", "notifications", "billing",
+    "inference", "inference-endpoints", "storage", "welcome", "search", "terms-of-service", "privacy", "content-guidelines", "brand",
+    "support", "jobs", "languages", "licenses", "metrics", "oauth", "subscribe", "front", "static", "assets", "kernels"]);
+  const unesc = (x) => { try { return decodeURIComponent(x); } catch { return x; } };  // (a malformed %-escape: as it is)
+  // A HuggingFace page the panel has something for. "hf": one model file's page. "hfrepo": a model repository's front
+  // page or one of its folders (its model files are listed when the panel is opened; only then is it known to be a
+  // model repository at all). Else null.
+  function hfPage(url) {
+    let u;
+    try { u = new URL(url); } catch { return null; }
+    if (u.hostname.replace(/\.$/, "") !== "huggingface.co") return null;
+    const seg = u.pathname.split("/").filter(Boolean);
+    if (seg.length < 2 || HF_SECTIONS.has(seg[0].toLowerCase()) || !/^[\w.-]+$/.test(seg[0]) || !/^[\w.-]+$/.test(seg[1])) return null;
+    const repo = `${seg[0]}/${seg[1]}`;
+    if (seg.length >= 5 && (seg[2] === "blob" || seg[2] === "resolve")) {
+      const raw = seg.slice(4).join("/");
+      if (!MODEL_EXT.test(raw)) return null;
+      const path = unesc(raw);
+      return { site: "hf", url: `https://huggingface.co/${repo}/blob/${seg[3]}/${raw}`, repo, path, name: path.split("/").pop() };
+    }
+    if (seg.length === 2) return { site: "hfrepo", repo, rev: "main", dir: "" };
+    if (seg[2] === "tree" && seg.length >= 4) return { site: "hfrepo", repo, rev: unesc(seg[3]), dir: seg.slice(4).map(unesc).join("/") };
+    return null;
+  }
+  const hfPath = (path) => String(path).split("/").map(encodeURIComponent).join("/");
+  // HuggingFace's own list of a repository's files (its public API; one page of it), and a file's page
+  const hfTreeUrl = (p) => `https://huggingface.co/api/models/${p.repo}/tree/${encodeURIComponent(p.rev)}${p.dir ? "/" + hfPath(p.dir) : ""}?recursive=true`;
+  const hfFileUrl = (repo, rev, path) => `https://huggingface.co/${repo}/blob/${encodeURIComponent(rev)}/${hfPath(path)}`;
+  // the model files in one page of that list: {path, name, size, sha} (the SHA256 only where HuggingFace gives one)
+  function hfModelFiles(list) {
+    const out = [];
+    for (const e of Array.isArray(list) ? list : []) {
+      if (!e || e.type !== "file" || typeof e.path !== "string" || e.path.length > 400 || !MODEL_EXT.test(e.path)) continue;
+      const lfs = e.lfs && typeof e.lfs === "object" ? e.lfs : {};
+      const sha = /^[0-9a-f]{64}$/i.test(String(lfs.oid || "")) ? String(lfs.oid).toLowerCase() : null;
+      const size = [lfs.size, e.size].map(Number).find((n) => Number.isFinite(n) && n > 0) || null;  // (the file's own size, not its pointer's)
+      out.push({ path: e.path, name: e.path.split("/").pop(), size, sha });
+    }
+    return out;
+  }
+  // where the list goes on (the answer's Link header): followed only on HuggingFace's own API
+  function hfNext(link) {
+    const m = String(link || "").match(/<([^>]+)>\s*;\s*rel="?next"?/i);
+    if (!m) return null;
+    try {
+      const u = new URL(m[1]);
+      return u.origin === "https://huggingface.co" && u.pathname.startsWith("/api/models/") ? u.href : null;
+    } catch { return null; }
+  }
+
   // the picture sites the extension reads (the full picture, the artist, the tags), by the name the Gallery knows each under
   const SITES = {
     pixiv: ["www.pixiv.net"],
@@ -105,5 +175,6 @@ globalThis.MLShared = (() => {
     return `${t}_by_${String(artist).toLowerCase()}_d${Number(id).toString(36)}${ext}`;
   }
 
-  return { h, fmtSize, STALE_MSG, send, keyOf, planKey, urlKey, fileState, civitaiPage, SITES, siteOf, booruName, tweetName, deviationName };
+  return { h, fmtSize, STALE_MSG, send, keyOf, planKey, urlKey, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
+    hfModelFiles, hfNext, SITES, siteOf, booruName, tweetName, deviationName };
 })();

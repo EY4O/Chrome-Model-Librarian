@@ -18,7 +18,7 @@ A Chrome and Edge extension for people who use [Model Librarian](https://github.
 
 ## ✨ Key Features
 
-- ⬇️ **One click per file** — on CivitAI model pages (every version and file: full, pruned, fp16, a bundled VAE), HuggingFace file pages and CivArchive pages (live copies of models removed from CivitAI).
+- ⬇️ **One click per file** — on CivitAI model pages (every version and file: full, pruned, fp16, a bundled VAE), HuggingFace file and repository pages, and CivArchive pages (live copies of models removed from CivitAI).
 - ★ **Best file for your PC** — rates every file against your GPU, its VRAM (keeping room for the text encoder) and the formats your ComfyUI runs at full speed (FP8, NVFP4, INT8/INT4, GGUF), and says why the others are slower.
 - 🧩 **Everything it needs** — a diffusion model's text encoder and VAE, from ComfyUI's own workflow templates (official links): marked when you have them, fetched with the model if you like.
 - 🖼️ **Every model an image used** — on a CivitAI image or post, the checkpoint and every LoRA it used, in one click; saved as a recipe in Model Librarian. ComfyUI not running? **Save for the Gallery** leaves it for Model Librarian Gallery to save instead.
@@ -70,7 +70,7 @@ To update: pull or unzip the new version over the old one, then press the reload
 
 ## 🚀 Getting Started
 
-1. Make sure Model Librarian 1.15.2+ is installed in your ComfyUI (ComfyUI-Manager or the Comfy Registry).
+1. Make sure Model Librarian 1.15.2+ is installed in your ComfyUI (ComfyUI-Manager or the Comfy Registry). If ComfyUI answers without it, or with an older one, the popup says so and how to get or update it.
 2. Start ComfyUI. Click the toolbar icon: it should say **Connected to ComfyUI**. It looks on ports 8188, 8000 (Comfy Desktop) and 8189 by itself; another address goes under **ComfyUI and settings**.
 3. Open a model on CivitAI and press **Download with Model Librarian** at the bottom right.
 4. Pick the version (★ marks the best one for your PC), then **Download** next to the file you want. On an image page, **Get its models with Model Librarian** fetches everything the image used.
@@ -134,6 +134,7 @@ Right-click a CivitAI model link anywhere for **Download with Model Librarian**:
 <summary><b>🤗 HuggingFace and CivArchive</b></summary>
 
 - **HuggingFace**: on a model file's page (`.safetensors`, `.gguf`, `.ckpt`, …), pick the ComfyUI folder (it's guessed from the path, e.g. Comfy-Org's `split_files/vae/`, and the name) and download; the SHA256 HuggingFace lists is checked. A file with the same name in that folder counts as yours.
+- **A HuggingFace repository**: on a model repository's front page, or a folder of its **Files** tab, the panel lists every model file in it (up to 200), each with its size, the folder guessed for it and its own **Download**. The ones in your library already are marked (by SHA256). The list is HuggingFace's own, read when you open the panel, as the signed-in you: a private or gated repository you can see is listed too.
 - **CivArchive**: every file the page links by SHA256 is looked up: already yours, or its live copies (CivitAI re-uploads, HuggingFace mirrors) planned into the right folder by Model Librarian, and copies on other hosts as links. On a model page, CivitAI's own download is offered first (CivArchive uses CivitAI's ids). If asking CivArchive is turned off in Model Librarian's **Settings** (1.30.2+), the panel says so; open it again after turning it back on.
 </details>
 
@@ -182,7 +183,7 @@ Model Librarian decides, from CivitAI's details of that version: the folder for 
 <details>
 <summary><b>🔒 Privacy and permissions</b></summary>
 
-- **civitai.com / .green / .red, huggingface.co, civarchive.com** — to show the panel; CivitAI's public API is read for model versions and files.
+- **civitai.com / .green / .red, huggingface.co, civarchive.com** — to show the panel; CivitAI's public API is read for model versions and files, and HuggingFace's own file list for a repository when you open the panel on one.
 - **127.0.0.1 / localhost** — to reach Model Librarian in ComfyUI. Another address is asked for when you save it.
 - **storage, alarms, notifications** — the queue, the 30-second check, and the notices: a download finished or failed, how a right-click **Download** or **Save** went, what **Add characters** found, and how a **Save from this page** went when the popup was closed meanwhile. **contextMenus** — **Download with Model Librarian** on CivitAI model links, **Save to Model Librarian Gallery** on pictures, **Add characters from this post** on booru posts. **scripting** — the fallback through an open ComfyUI tab, **Save from this page** on sites it doesn't know, and **+ Character** on a booru post that was already open when the extension was installed or updated. **declarativeNetRequestWithHostAccess** — the header rule above, and Pixiv's referrer for its originals.
 - **Pixiv, X, DeviantArt, Danbooru (and safebooru.donmai.us), Gelbooru, Safebooru, yande.re, Konachan, e621 (and e926), Pawchive** — the extension's script runs on these pages to show the **Save** button and to read a post's pictures, artist and tags for saving. On Pixiv, X, DeviantArt, yande.re, Konachan and Pawchive that script is all there is (0.10.6+): the rest of the extension has no access to those sites. **i.pximg.net** — Pixiv's originals are fetched from it. **Danbooru, Gelbooru, Safebooru, e621 and e926 (and their pictures' servers)** — to read a post and a character's related tags for **+ Character**, and the post's small picture. **downloads, downloads.ui** — to save pictures into `Downloads\Model Librarian Gallery` (Chrome's download bubble is kept quiet while it does). **activeTab** — **Save from this page** on the tab you're looking at. **offscreen** — a page with no window that holds a Pixiv original for the downloader.

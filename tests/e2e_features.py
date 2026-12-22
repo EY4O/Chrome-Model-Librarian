@@ -44,6 +44,7 @@ CALLS = []
 CIVARCHIVE = {"off": True}
 CIVARCHIVE_OFF = "Asking CivArchive is turned off in Model Librarian's Settings"
 HELD = {"version": None, "seconds": 0.0}  # a version whose /ext/download answer is held back (time to cancel it meanwhile)
+HELLO = {"version": "1.21.0", "status": 200}  # what Model Librarian says it is (an old one, or none: 404)
 SHA = "ab" * 32
 RAW_3003 ={"id": 3003, "name": "Paper Lantern", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
     {"id": 1, "name": "v2", "baseModel": "Krea 2", "files": [M.file(331, "paper_lantern_v2.safetensors", 0.2, ftype="Model")]},
@@ -55,8 +56,10 @@ async def ml(request: web.Request):
     p = request.path.replace("/api/sm-fetcher", "/sm-fetcher")
     body = await request.json() if request.can_read_body else {}
     CALLS.append((request.method, p, dict(request.query), body))
+    if p == "/sm-fetcher/ext/hello" and HELLO["status"] != 200:
+        return web.Response(status=HELLO["status"], text="Not Found")
     if p == "/sm-fetcher/ext/hello":
-        return web.json_response({"app": "model-librarian", "version": "1.21.0", "models_root": "D:\\ComfyUI\\models", "free_bytes": 412 * M.GB,
+        return web.json_response({"app": "model-librarian", "version": HELLO["version"], "models_root": "D:\\ComfyUI\\models", "free_bytes": 412 * M.GB,
                                   "civitai_key": True, "active_downloads": 0, "system": M.SYSTEM})
     if p == "/sm-fetcher/ext/model" and request.query.get("raw"):
         return web.json_response(RAW_3003) if request.query.get("id") == "3003" else web.json_response({"error": "not found"}, status=404)
@@ -69,7 +72,8 @@ async def ml(request: web.Request):
         return web.json_response({"job": {"id": "job-resumed", "status": "queued", "done": 0, "total": 0}})
     if p == "/sm-fetcher/ext/lookup":  # (the body is read above: answered here from the sample data)
         models = {str(i): {"status": st, "files": 1, "update": {"version_id": 1, "name": "v2"} if st == "update" else None} for i, _, st in M.CARDS if st}
-        return web.json_response({"versions": {str(v): {"status": "missing"} for v in body.get("version_ids") or []}, "hashes": {},
+        hashes = {h: {"status": "have", "folder": "vae", "rel": "sample_vae.safetensors"} if h == HF_SHA["vae"] else {"status": "missing"} for h in body.get("hashes") or []}
+        return web.json_response({"versions": {str(v): {"status": "missing"} for v in body.get("version_ids") or []}, "hashes": hashes,
                                   "models": {str(i): models.get(str(i), {"status": "missing"}) for i in body.get("model_ids") or []}})
     if p == "/sm-fetcher/ext/jobs":
         return web.json_response({"jobs": [{"id": i, "status": "downloading", "done": 1, "total": 10, "speed": 1} for i in (request.query.get("ids") or "").split(",") if i]})
@@ -79,6 +83,16 @@ async def ml(request: web.Request):
 
 
 SLOW = {"api": 0.0}  # seconds CivitAI's API answers are held back (to watch one collection wait for another)
+HF_SHA = {"unet": "c1" * 32, "te": "c2" * 32, "vae": "c3" * 32, "gguf": "c4" * 32}
+HF_TREE = [  # HuggingFace's own list of a repository's files, as its API gives it, in two pages
+    [{"type": "file", "oid": "1", "size": 1519, "path": ".gitattributes"}, {"type": "file", "oid": "2", "size": 3172, "path": "README.md"},
+     {"type": "directory", "oid": "3", "size": 0, "path": "split_files"},
+     {"type": "file", "oid": "4", "size": 134, "lfs": {"oid": HF_SHA["unet"], "size": int(6.9 * M.GB), "pointerSize": 134}, "path": "split_files/diffusion_models/aurora_v3_int4.safetensors"},
+     {"type": "file", "oid": "5", "size": 134, "lfs": {"oid": HF_SHA["te"], "size": int(4.89 * M.GB), "pointerSize": 134}, "path": "split_files/text_encoders/sample_te_fp8.safetensors"}],
+    [{"type": "file", "oid": "6", "size": 134, "lfs": {"oid": HF_SHA["vae"], "size": 242 * M.MB, "pointerSize": 134}, "path": "split_files/vae/sample_vae.safetensors"},
+     {"type": "file", "oid": "7", "size": 134, "lfs": {"oid": HF_SHA["gguf"], "size": 3 * M.GB, "pointerSize": 134}, "path": "aurora_v3-Q4_K_M.gguf"}],
+]
+HF_ASKED = []  # each time the file list was asked for
 
 
 async def sites(request: web.Request):
@@ -87,6 +101,15 @@ async def sites(request: web.Request):
         await asyncio.sleep(SLOW["api"])
     if (request.host or "").split(":")[0] == "civarchive.com":
         return M.page("Lumen XL - CivArchive", f"<h1>Lumen XL</h1><p>SHA256 {SHA}</p>", site="Sample archive") if request.path == f"/sha256/{SHA}" else web.Response(status=404)
+    if (request.host or "").split(":")[0] == "huggingface.co" and request.path == "/api/models/sample-org/aurora-diffusion/tree/main":
+        n = int(request.query.get("cursor") or 0)
+        HF_ASKED.append(dict(request.query))
+        more = {"Link": '<https://huggingface.co/api/models/sample-org/aurora-diffusion/tree/main?recursive=true&cursor=1>; rel="next"'} if n == 0 else {}
+        return web.json_response(HF_TREE[n], headers=more)
+    if (request.host or "").split(":")[0] == "huggingface.co" and request.path.startswith("/api/models/"):
+        return web.json_response({"error": "Repository not found"}, status=401)
+    if (request.host or "").split(":")[0] == "huggingface.co" and request.path in ("/sample-org/aurora-diffusion", "/sample-org/no-such-repo", "/docs/hub"):
+        return M.page(request.path[1:], f"<h1>{request.path[1:]}</h1><p>Sample page of the model hub.</p>", site="Sample model hub")
     if request.path.startswith("/collections/"):
         cards = "".join(f'<a class="card" href="/models/{i}/{n.lower().replace(" ", "-")}"><img src="/samples/{k + 1}.jpg" alt="{n}"><div>{n}</div></a>'
                         for k, (i, n, _) in enumerate(M.CARDS))
@@ -280,8 +303,13 @@ async def run(check):
         lst = f"{R}.querySelector('select[data-list=folder]')"
         was = await x.js(f"{lst}.focus(); {lst}.value")
         await key(c, "ArrowDown", 40)
-        await asyncio.sleep(1.2)  # (what Model Librarian knows of the file in that folder is asked, and drawn)
+        await asyncio.sleep(0.3)
         now = await x.js(f"{lst}.value")
+        for _ in range(40):  # (what Model Librarian knows of the file in that folder is asked, and drawn: however long that takes here)
+            if called("POST", "/sm-fetcher/ext/download-url", folder=now, dry_run=True):
+                break
+            await asyncio.sleep(0.25)
+        await asyncio.sleep(0.9)
         kept = await x.js(f"{R}.activeElement === {lst}")
         await x.press(f"{R}.querySelector('.item button.dl')")
         for _ in range(20):
@@ -289,8 +317,56 @@ async def run(check):
             if got:
                 break
             await asyncio.sleep(0.25)
+        shows = "" if got else await x.js(f"{R}.querySelector('.body').innerText")  # (nothing queued: what the panel says, to tell why)
         check(now != was and kept and len(got) == 1 and got[0].get("folder") == now,
-              f"the HuggingFace folder list, changed from the keyboard: one click on Download gets it into that folder ({was} -> {now}; queued into {[i.get('folder') for i in got]})")
+              f"the HuggingFace folder list, changed from the keyboard: one click on Download gets it into that folder ({was} -> {now}; queued into {[i.get('folder') for i in got]}"
+              f"{'' if got else f'; the list kept the focus: {kept}; the panel: {shows!r}'})")
+        await ws.close()
+
+        # ---- a HuggingFace repository's front page: its model files, each with its folder. Nothing is asked of HuggingFace before the panel is opened
+        ws, c = await M.tab("https://huggingface.co/sample-org/aurora-diffusion", 1280, 700)
+        x = Own(c)
+        await x.wait(f"{R}?.querySelector('.pill')", 30)
+        await asyncio.sleep(1.2)
+        before = len(HF_ASKED)
+        await open_panel(x, f"{R}.querySelectorAll('.item.col').length === 4 && {R}.querySelector('.item.col .state.ok')")
+        # (each file: its name, the folder offered for it or, for one that is yours, where yours is, and what its button says)
+        rows = await x.js(f"[...{R}.querySelectorAll('.item.col')].map((r) => [r.querySelector('.fn').textContent, "
+                          f"r.querySelector('select') ? r.querySelector('select').value : r.querySelector('.where').textContent, (r.querySelector('.state, button.dl') || {{}}).textContent])")
+        want = [["aurora_v3-Q4_K_M.gguf", "diffusion_models", "Download"], ["aurora_v3_int4.safetensors", "diffusion_models", "Download"],
+                ["sample_te_fp8.safetensors", "text_encoders", "Download"], ["sample_vae.safetensors", "242 MB · yours is vae/sample_vae.safetensors", "✓ In your library"]]
+        asked = [k for k in CALLS if k[1] == "/sm-fetcher/ext/lookup" and sorted(k[3].get("hashes") or []) == sorted(HF_SHA.values())]
+        check(before == 0 and len(HF_ASKED) == 2 and rows == want and len(asked) >= 1,
+              f"a HuggingFace repository: its model files from both pages of the list, each with its folder, the one in the library marked; asked only once opened ({before}, {len(HF_ASKED)}; {rows})")
+        # one file's folder changed from the keyboard, then its Download: that file's own page is queued, into that folder
+        lst = f"{R}.querySelector('select[data-list=folder-0]')"
+        await x.js(f"{lst}.focus(); true")
+        await key(c, "ArrowDown", 40)
+        await asyncio.sleep(0.6)
+        now, kept = await x.js(f"{lst}.value"), await x.js(f"{R}.activeElement === {lst}")
+        await x.press(f"{R}.querySelector('.item.col button.dl')")
+        gguf = "https://huggingface.co/sample-org/aurora-diffusion/blob/main/aurora_v3-Q4_K_M.gguf"
+        for _ in range(20):
+            got = [i for i in await pop.js(queue) if i.get("kind") == "url" and i.get("url") == gguf]
+            if got and called("POST", "/sm-fetcher/ext/download-url", url=gguf):
+                break
+            await asyncio.sleep(0.25)
+        sent = called("POST", "/sm-fetcher/ext/download-url", url=gguf)
+        check(now == "loras" and kept and len(got) == 1 and got[0].get("folder") == "loras" and bool(sent) and sent[-1][3].get("folder") == "loras",
+              f"  and a file of it, its folder changed from the keyboard, is queued by its own page into that folder ({now}; {[(i.get('url'), i.get('folder')) for i in got]})")
+        await ws.close()
+        # a page that isn't a repository: no button on HuggingFace's own sections; a name with no repository behind it says so when opened
+        ws, c = await M.tab("https://huggingface.co/docs/hub", 1280, 400)
+        await c.wait("document.readyState === 'complete'", 10)
+        await asyncio.sleep(1.5)
+        none = await c.js("!document.getElementById('model-librarian-ext')")
+        await ws.close()
+        ws, c = await M.tab("https://huggingface.co/sample-org/no-such-repo", 1280, 400)
+        x = Own(c)
+        await open_panel(x, f"{R}.querySelector('.body .dim')")
+        said = await x.js(f"{R}.querySelector('.body').textContent")
+        check(none and "No model repository to read here" in said and not await x.js(f"!!{R}.querySelector('.body .err')"),
+              f"HuggingFace: no button on the site's own sections, and a page with no model repository behind it says so plainly ({none}; {said[:80]!r})")
         await ws.close()
 
         # ---- the panel's own "Get the missing ones when I download the model" box: the choice is kept, and the popup's box follows
@@ -419,6 +495,23 @@ async def run(check):
         # ---- the right-click menu is registered
         menu = await swc.js("new Promise((r) => chrome.contextMenus.update('ml-download', {}, () => r(!chrome.runtime.lastError)))")
         check(menu, "right-click: the Download with Model Librarian menu is there")
+        # ---- the popup says where Model Librarian comes from when ComfyUI answers with one too old, or without it
+        said, link = "document.querySelector('#conn').innerText", "(document.querySelector('#conn .how a') || {}).href"
+        HELLO.update(version="1.9.0")
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        await pop.wait(f"{said}.includes('too old')", 15)
+        old = await pop.js(f"({{ text: {said}, link: {link} || '' }})")
+        HELLO.update(version="1.21.0", status=404)
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        await pop.wait(f"{said}.includes('without Model Librarian')", 15)
+        none = await pop.js(f"({{ text: {said}, link: {link} || '' }})")
+        HELLO.update(status=200)
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        await pop.wait(f"{said}.includes('Connected')", 15)
+        check("To update it: in ComfyUI, open Manager" in old["text"] and old["link"].endswith("/ComfyUI-Model-Librarian")
+              and "To get it: in ComfyUI, open Manager" in none["text"] and none["link"].endswith("/ComfyUI-Model-Librarian")
+              and not await pop.js("!!document.querySelector('#conn .how')"),
+              "popup: where to get or update Model Librarian is said when ComfyUI answers without it or with one too old, and not otherwise")
         await swws.close()
         await pws.close()
     finally:

@@ -1,5 +1,6 @@
 // A "Model Librarian" panel on HuggingFace file pages and CivArchive pages.
-//  - HuggingFace: the file on the page, into the ComfyUI folder you pick (guessed from its path and name).
+//  - HuggingFace: the file on the page, into the ComfyUI folder you pick (guessed from its path and name). On a model
+//    repository's front page or one of its folders: every model file in it, each with its folder.
 //  - CivArchive: every file the page links by SHA256: already yours, or its live copies (CivitAI re-uploads,
 //    HuggingFace mirrors) planned into the right folder by Model Librarian; other hosts as links. On a model
 //    page, CivitAI's own download is offered first (CivArchive mirrors CivitAI's ids).
@@ -7,10 +8,6 @@
 (() => {
   if (window.__mlSites) return;
   window.__mlSites = true;
-
-  const FOLDERS = ["checkpoints", "diffusion_models", "loras", "text_encoders", "vae", "clip_vision", "controlnet", "upscale_models",
-    "embeddings", "model_patches", "audio_encoders", "style_models"];
-  const MODEL_EXT = /\.(safetensors|sft|gguf|ckpt|pt|pth|bin)$/i;
 
   const CSS = `
     :host { all: initial; }
@@ -33,6 +30,9 @@
     a.lnk { color: #7fb0ff; font-size: 12px; }
     select { background: #111216; color: #e8e8ea; border: 1px solid #3a3d46; border-radius: 7px; padding: 4px 6px; font: inherit; }
     .state { flex: none; font-size: 12px; } .q { color: #e3b341; }
+    .item.col { flex-direction: column; align-items: stretch; gap: 5px; }
+    .line { display: flex; align-items: center; gap: 8px; min-width: 0; } .line .fn { flex: 1; min-width: 0; }
+    .line .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   `;
   const ICON = chrome.runtime.getURL("icons/icon32.png");
   const host = document.createElement("div");
@@ -43,33 +43,16 @@
   root.append(Object.assign(document.createElement("style"), { textContent: CSS }), wrap);
 
   // (the panel's building blocks and the list's keys: content/shared.js, which the tests check)
-  const { h, fmtSize, send, planKey, urlKey: keyOfUrl } = MLShared;
+  // (and what a HuggingFace address is, a file's folder guessed from its name, and reading HuggingFace's file list)
+  const { h, fmtSize, send, planKey, urlKey: keyOfUrl, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
 
-  // A model file's ComfyUI folder, guessed from its path (Comfy-Org repos use the folder names) and name.
-  function guessFolder(path) {
-    const p = path.toLowerCase();
-    const seg = FOLDERS.find((f) => p.split("/").includes(f)) || (p.split("/").includes("unet") ? "diffusion_models" : p.split("/").includes("clip") ? "text_encoders" : null);
-    if (seg) return seg;
-    const n = p.split("/").pop();
-    if (/vae/.test(n)) return "vae";
-    if (/lora|lycoris|locon/.test(n)) return "loras";
-    if (/(^|[_-])(t5|umt5|clip_[lg]|qwen.*vl|gemma|llama|text_?enc)/.test(n)) return "text_encoders";
-    if (/controlnet|control_/.test(n)) return "controlnet";
-    if (/esrgan|upscale|\dx[_-]/.test(n)) return "upscale_models";
-    if (n.endsWith(".gguf")) return "diffusion_models";
-    return "checkpoints";
-  }
-
-  const s = { page: null, key: null, open: false, queue: [], conn: { ok: false }, folder: null, plan: null, files: {}, retries: {}, error: null };
+  // repo: a repository's file list ({loading} | {files, more} | {error, none}); folders: the folder picked for a file of
+  // it (by its path), where it isn't the guess; have: its files that are in the library already, by SHA256
+  const s = { page: null, key: null, open: false, queue: [], conn: { ok: false }, folder: null, plan: null, files: {}, retries: {}, error: null,
+    repo: null, folders: {}, have: {} };
 
   function page() {
-    if (location.hostname === "huggingface.co") {
-      const m = location.pathname.match(/^\/([^/]+\/[^/]+)\/(blob|resolve)\/([^/]+)\/(.+)$/);
-      if (!m || !MODEL_EXT.test(m[4])) return null;
-      let path = m[4];
-      try { path = decodeURIComponent(m[4]); } catch {} // a malformed %-escape: the path as it is
-      return { site: "hf", url: `https://huggingface.co/${m[1]}/blob/${m[3]}/${m[4]}`, repo: m[1], path, name: path.split("/").pop() };
-    }
+    if (location.hostname === "huggingface.co") return hfPage(location.href);
     if (/(^|\.)civarchive\.com$/.test(location.hostname)) {
       const shaPath = location.pathname.match(/^\/sha256\/([0-9a-f]{64})/i);
       const model = location.pathname.match(/^\/models\/(\d+)/);
@@ -112,6 +95,77 @@
       h("select", { "data-list": "folder", "aria-label": "Folder in ComfyUI's models", onchange: (e) => { s.folder = e.target.value; planHf(); } }, FOLDERS.map((f) => h("option", { value: f, selected: f === s.folder }, f))),
       h("span", { class: "dim" }, `/${p.name}`)));
     body.append(h("div", { class: "dim" }, "The folder is a guess from the file's path and name: change it if it's wrong. The SHA256 HuggingFace lists is checked."));
+  }
+
+  // ---------------------------------------------------------------- a HuggingFace repository
+  // Its model files, from HuggingFace's own file list (its public API, asked from this page as the site itself does: a
+  // private or gated repository you're signed in to is listed too). Read when the panel is opened, not before.
+  const LIST_PAGES = 5;  // of 1000 entries each, files of every kind
+  const LISTED = 200;    // model files shown (and asked of Model Librarian in one go)
+  async function listRepo() {
+    const p = s.page;
+    s.repo = { loading: true };
+    s.have = {};
+    render();
+    let out;
+    try {
+      const files = [];
+      let url = hfTreeUrl(p), pages = 0, more = false;
+      while (url) {
+        if (++pages > LIST_PAGES) { more = true; break; }
+        const r = await fetch(url, { headers: { Accept: "application/json" } });
+        if (!r.ok) throw Object.assign(new Error(`HuggingFace answered ${r.status}`), { status: r.status });
+        files.push(...hfModelFiles(await r.json()));
+        url = hfNext(r.headers.get("Link"));
+      }
+      files.sort((a, b) => a.path.localeCompare(b.path));
+      out = { files, more };
+    } catch (e) {
+      const none = [401, 403, 404].includes(e.status);  // (not a model repository, or one to sign in for)
+      out = { files: [], none, error: none ? "No model repository to read here, or one you'd have to sign in to HuggingFace for." : `Couldn't read the file list: ${e.message}` };
+    }
+    if (s.page !== p) return;
+    s.repo = out;
+    render();
+    askHave();
+  }
+  // which of the listed files are in the library already (by the SHA256 HuggingFace lists for each)
+  async function askHave() {
+    const p = s.page;
+    const shas = [...new Set(((s.repo && s.repo.files) || []).slice(0, LISTED).map((f) => f.sha).filter(Boolean))];
+    if (!shas.length) return;
+    const r = await send({ type: "hfHave", hashes: shas });
+    if (s.page !== p || !r || r.error) return;  // (ComfyUI not running: asked again when it's there)
+    s.have = Object.fromEntries(Object.entries(r.hashes || {}).filter(([, v]) => v && v.status === "have"));
+    render();
+  }
+
+  function repoBody(body) {
+    const p = s.page, r = s.repo || { loading: true };
+    const where = p.dir ? `${p.repo}/${p.dir}` : p.repo;
+    if (r.loading) return void body.append(h("div", { class: "dim" }, "Reading the repository's file list…"));
+    if (r.error) return void body.append(h("div", { class: r.none ? "dim" : "err" }, r.error));
+    if (!r.files.length) return void body.append(h("div", { class: "dim" }, `No model files in ${where}.`));
+    const shown = r.files.slice(0, LISTED);
+    body.append(h("div", { class: "dim" }, `${where} · ${r.files.length}${r.more ? "+" : ""} model file${r.files.length === 1 ? "" : "s"}`));
+    shown.forEach((f, i) => {
+      const folder = s.folders[f.path] || guessFolder(f.path);
+      const url = hfFileUrl(p.repo, p.rev, f.path);
+      const q = s.queue.find((x) => x.key === keyOfUrl(url, folder));
+      const mine = f.sha ? s.have[f.sha] : null;
+      const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/") + 1) : "";
+      body.append(h("div", { class: "item col" },
+        h("div", { class: "line" }, h("div", { class: "fn", title: f.path }, f.name),
+          stateLabel(q, mine ? h("span", { class: "state ok", title: mine.folder && mine.rel ? `${mine.folder}/${mine.rel}` : "" }, "✓ In your library")
+            : h("button", { class: "dl", onclick: () => send({ type: "enqueue", item: { kind: "url", url, folder, title: `${p.repo}: ${f.name}`, file: f.name, size: f.size || null, pageUrl: url } }) }, "Download"))),
+        // (the size first: it's the folder that is cut short when the line is too long)
+        mine ? h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", mine.folder && mine.rel ? `yours is ${mine.folder}/${mine.rel}` : ""].filter(Boolean).join(" · ")))
+          : h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", dir].filter(Boolean).join(" · ")), "Into",
+            h("select", { "data-list": `folder-${i}`, "aria-label": `Folder in ComfyUI's models for ${f.name}`, onchange: (e) => { s.folders[f.path] = e.target.value; render(); } },
+              FOLDERS.map((x) => h("option", { value: x, selected: x === folder }, x))))));
+    });
+    if (r.files.length > shown.length || r.more) body.append(h("div", { class: "dim" }, "There are more than are listed here: open a file's own page to get one of the others."));
+    body.append(h("div", { class: "dim" }, "Each folder is a guess from the file's path and name: change it if it's wrong. The SHA256 HuggingFace lists is checked."));
   }
 
   // ---------------------------------------------------------------- CivArchive
@@ -221,13 +275,13 @@
     if (!host.isConnected) document.documentElement.append(host);
     const dot = h("span", { class: "dot " + (s.conn.ok ? "ok" : "wait"), title: s.conn.ok ? `ComfyUI at ${s.conn.base}` : (s.conn.error || "ComfyUI isn't running") });
     if (!s.open) {
-      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "hf") planHf(); else { forgetDeclined(); lookupFiles(); } render(); } },
+      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "ca") forgetDeclined(); ask(); render(); } },
         h("img", { class: "ic", src: ICON, alt: "" }), "Download with Model Librarian", dot));
       return;
     }
     const body = h("div", { class: "body" });
     if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension until then.`));
-    if (s.page.site === "hf") hfBody(body); else caBody(body);
+    if (s.page.site === "hf") hfBody(body); else if (s.page.site === "hfrepo") repoBody(body); else caBody(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
     const panel = h("div", { class: "panel" }, h("div", { class: "head" }, h("img", { class: "ic", src: ICON, alt: "" }), "Model Librarian", dot,
       h("button", { class: "x", title: "Close", onclick: () => { s.open = false; render(); } }, "×")), body);
@@ -236,12 +290,17 @@
     drawn = s.key;
   }
 
+  // what the open panel needs of the page it's on: asked when it opens, when the page changes, when ComfyUI is back
+  function ask() {
+    if (s.page.site === "hf") planHf(); else if (s.page.site === "hfrepo") listRepo(); else lookupFiles();
+  }
+
   function sync() {
     const p = page();
     const key = p ? JSON.stringify(p) : null;
     if (key === s.key) { if (s.open && p && p.site === "ca") { lookupFiles(); } return; }
-    Object.assign(s, { key, page: p, plan: null, files: {}, error: null, folder: p && p.site === "hf" ? guessFolder(p.path) : null });
-    if (s.open && p) { if (p.site === "hf") planHf(); else lookupFiles(); }
+    Object.assign(s, { key, page: p, plan: null, files: {}, error: null, folder: p && p.site === "hf" ? guessFolder(p.path) : null, repo: null, folders: {}, have: {} });
+    if (s.open && p) ask();
     render();
   }
 
@@ -252,7 +311,7 @@
     if (ch.conn) {
       const was = s.conn.ok;
       s.conn = ch.conn.newValue || { ok: false };
-      if (!was && s.conn.ok && s.open && s.page) { s.files = {}; if (s.page.site === "hf") planHf(); else lookupFiles(); } // connected now: ask again
+      if (!was && s.conn.ok && s.open && s.page) { s.files = {}; if (s.page.site === "hfrepo") askHave(); else ask(); } // connected now: ask again
     }
     render();
   });

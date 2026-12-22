@@ -8,7 +8,7 @@ import { fetchModel, normalizeModel } from "./lib/civitai.js";
 import { assess, recommend, gpuName, needsTextEncoder, textEncoderOf } from "./lib/fit.js";
 import { FOLDER, NOTE, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus } from "./lib/gallery.js";
 import * as B from "./lib/booru.js";
-import { askTable, collectItems, httpsOnly, laterEntry, queueable } from "./lib/asks.js";
+import { askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "./lib/asks.js";
 
 const RULE_ID = 1;
 const PIXIV_RULE = 2;  // Pixiv's originals only come with Pixiv as the referrer
@@ -690,6 +690,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "urlPlan":
         if (queueable({ kind: "url", url: msg.url, folder: msg.folder })) return { error: "Only a file on huggingface.co" };
         return withComfy((base) => comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true } }));
+      case "hfHave": { // which of a HuggingFace repository's files are in the library already, by the SHA256 listed for each
+        const hashes = shaList(msg.hashes);
+        if (!hashes.length) return { hashes: {} };
+        return withComfy((base) => comfy.api(base, "/ext/lookup", { method: "POST", body: { hashes } }));
+      }
       case "civarchive": return withComfy((base) => comfy.api(base, "/ext/civarchive", { method: "POST", body: { sha256: msg.sha256 }, timeout: 45000 }));
       case "enqueue": {
         const out = await withQueue((q) => Q.enqueue(q, { ...msg.item, pageUrl: httpsOnly(msg.item.pageUrl) }));  // (the popup shows it as a link)

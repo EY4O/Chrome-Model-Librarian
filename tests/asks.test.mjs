@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ASKS, askTable, collectItems, httpsOnly, laterEntry, queueable } from "../lib/asks.js";
+import { ASKS, askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "../lib/asks.js";
 
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
 const mayAsk = askTable(manifest.content_scripts);
@@ -94,5 +94,10 @@ test("what a page's script hands over is kept only as far as it's used", () => {
   assert.deepEqual(collectItems([{ id: 1 }, { id: "22", versionId: "5" }, { id: "3/../4" }, { id: "x" }, null, { id: 6, versionId: "v" }]),
     [{ id: "1", versionId: null }, { id: "22", versionId: 5 }, { id: "6", versionId: null }]);
   assert.deepEqual(collectItems("nope"), []);
+  // SHA256s asked of Model Librarian: 64 hex digits each, once each, 200 at most
+  const sha = "ab".repeat(32);
+  assert.deepEqual(shaList([sha.toUpperCase(), sha, "abc", 7, null, "g".repeat(64), `${sha}0`]), [sha]);
+  assert.equal(shaList(Array.from({ length: 300 }, (_, i) => i.toString(16).padStart(64, "0"))).length, 200);
+  assert.deepEqual(shaList("nope"), []);
   assert.equal(collectItems(Array.from({ length: 300 }, (_, i) => ({ id: i + 1 }))).length, 200);
 });
