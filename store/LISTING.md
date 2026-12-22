@@ -28,10 +28,10 @@ The upload only replaces the package and the summary (the manifest `description`
 ```
 The browser side of Model Librarian, a free, open-source model manager for ComfyUI.
 
-It needs Model Librarian (1.15 or newer) installed in the ComfyUI you download into. ComfyUI doesn't have to be open when you click: downloads wait in the extension and start when it is.
+It needs Model Librarian (1.15.2 or newer) installed in the ComfyUI you download into. ComfyUI doesn't have to be open when you click: downloads wait in the extension and start when it is.
 
 One click per file
-A download panel on every CivitAI model page, every version and file: full, pruned, fp16, a bundled VAE. Also on HuggingFace file pages and CivArchive pages.
+A download panel on every CivitAI model page, every version and file: full, pruned, fp16, a bundled VAE. Also on HuggingFace file pages, on a HuggingFace repository (every model file in it, each into its folder) and on CivArchive pages.
 Model Librarian does the download inside ComfyUI: the right folder for the model's type, a subfolder for its base model, a SHA256 check, resume, metadata and a preview.
 
 The best file for your PC
@@ -42,8 +42,11 @@ Knows what you have
 Have and Update badges on CivitAI's model cards, and In your library in the panel. Nothing is downloaded twice.
 On a CivitAI image or post, the checkpoint and every LoRA it used, in one click, saved as a recipe.
 
-Saves pictures for Model Librarian Gallery
+Saves pictures and videos for Model Librarian Gallery
 Right-click any picture, or use the Save button on supported art sites, and it's saved full size to your Downloads folder with a note of its page, artist, title and tags, ready for the Gallery to file.
+The Save button on picture sites is turned on site by site, in the popup.
+Videos as well: a booru post's video, a GIF on X, a CivitAI video, and a Pixiv animation, made into one animated WebP. (Videos X plays in pieces can't be saved.)
+On a CivitAI image, Save picture for the Gallery saves the image itself with its generation data, so the Gallery shows its prompt, settings and models.
 
 Characters from the boorus
 A + Character button beside each character tag on Danbooru, Gelbooru, Safebooru and e621 sorts the character's usual look into appearance and outfit tags, and saves it to Model Librarian's character list, the one the Gallery shares.
@@ -69,7 +72,7 @@ CivitAI and HuggingFace keys live in Model Librarian, never in the extension. No
 
 The screenshots use the README captures in `docs/images/`, taken on staged pages with sample data (not real CivitAI or HuggingFace content).
 
-**Homepage URL:** the Model Librarian suite site, once it's live (until then, `https://github.com/EY4O/Chrome-Model-Librarian`)
+**Homepage URL:** `https://librarian.eternalpose.io/`
 **Support URL:** `https://github.com/EY4O/Chrome-Model-Librarian/issues`
 
 ---
@@ -83,28 +86,26 @@ The screenshots use the README captures in `docs/images/`, taken on staged pages
 
 | Permission | Justification |
 |---|---|
-| `storage` | Keeps the user's settings (their ComfyUI address), the download queue, the saved-for-later list and collection progress on their device. |
+| `storage` | Keeps on the user's device: their settings (their ComfyUI address), the download queue, the saved-for-later list, collection progress, what their ComfyUI last reported (its version and free space), a copy of their character list and the characters waiting for the Gallery, Danbooru's tag suggestions for a week, and how far a "Save from this page" has got. |
 | `alarms` | Checks the queue every 30 seconds, so downloads the user clicked while ComfyUI was closed start once it's reachable. |
-| `scripting` | Two uses, both at the user's request: when ComfyUI can't be reached directly, the request to Model Librarian runs inside the user's open ComfyUI tab; and "Save from this page" in the popup reads the pictures on the current tab. |
+| `scripting` | At the user's request: shows the Save and + Character buttons on the picture sites the user has turned on; reads the page the user right-clicks a picture on or uses "Save from this page" on; and, when ComfyUI can't be reached directly, runs the request to Model Librarian inside the user's open ComfyUI tab. |
 | `declarativeNetRequestWithHostAccess` | Changes headers only on the extension's own requests: removes the Origin header on requests to the user's local ComfyUI (127.0.0.1 / localhost), which otherwise refuses them, and sets Pixiv's referrer on requests to i.pximg.net, which won't serve full-size pictures without it. |
-| `notifications` | Says when a download finishes or fails. |
-| `contextMenus` | Adds "Download with Model Librarian" on CivitAI model links, "Save to Model Librarian Gallery" on pictures and "Add characters from this post" on booru posts. |
-| `downloads` | Saves the pictures the user chooses, with a small note of their page, artist, title and tags, into Downloads\Model Librarian Gallery. |
+| `notifications` | Says when a download finishes or fails, how a right-click "Download with Model Librarian" or "Save to Model Librarian Gallery" went, what "Add characters from this post" found, how a "Save from this page" went when the popup was closed meanwhile, and, once, if an update turned a picture site off. |
+| `contextMenus` | Adds "Download with Model Librarian" on CivitAI model links, "Save to Model Librarian Gallery" on pictures and videos, and "Add characters from this post" on booru posts. |
+| `downloads` | Saves the pictures and videos the user chooses, with a small note of their page, artist, title and tags, into Downloads\Model Librarian Gallery. A CivitAI image is saved there with its generation data in the file. When ComfyUI isn't running, a character the user adds and the recipe note of a CivitAI image they save are written into the same folder, for Model Librarian Gallery to pick up. |
 | `downloads.ui` | Hides the download bubble while several pictures are saved at once, and turns it back on afterwards. |
-| `activeTab` | Lets "Save from this page" read the pictures of the tab the user is on when they open the popup. |
-| `offscreen` | Holds a picture fetched with its site's referrer (Pixiv) as a blob, so the downloader can save it (reason: BLOBS). |
+| `activeTab` | Lets the right-click menu and "Save from this page" read the pictures of the tab the user uses them in, on a picture site they haven't turned on too. |
+| `offscreen` | Holds a picture as a blob so the downloader can save it (reason: BLOBS): a Pixiv original, fetched with Pixiv as the referrer; a Pixiv animation, whose frames are put together as one file on the user's PC; and a CivitAI picture, which is read first so that it is saved under the right file type and, when the file has none, with the generation data CivitAI lists for it. |
 | Host `http://127.0.0.1/*`, `http://localhost/*` | Talks to Model Librarian in the user's own ComfyUI on their computer. |
-| Host `civitai.com`, `civitai.green`, `civitai.red` | Shows the download panel and badges, and reads the public model details for the page the user is on from CivitAI's public API (without cookies). |
-| Host and content script on `huggingface.co`, `civarchive.com` | Shows the download panel on file and model pages. |
-| Host on Pixiv, X / Twitter, DeviantArt, Danbooru, Gelbooru, Safebooru, yande.re, Konachan, e621, Pawchive, i.pximg.net | Shows the Save button on pictures, and reads the full-size picture and its title, artist and tags when the user saves it. |
-| Host and content script on Danbooru (`*.donmai.us`), Gelbooru (`*.gelbooru.com`), Safebooru, e621 and e926 (and `static1.e621.net` / `static1.e926.net`) | Shows the + Character button on posts, and reads the post and the character's public related tags (without cookies) when the user adds a character, plus the post's small picture. |
-| Optional host `http://*/*`, `https://*/*` | Requested only when the user sets a ComfyUI address on another computer (for example over Tailscale), and only for that one address. |
+| Host `civitai.com`, `civitai.green`, `civitai.red` | Shows the download panel and badges, and reads from CivitAI's public API (without cookies) the public model details for the page the user is on and, when the user saves a CivitAI image, that image's file address, poster and generation data. |
+| Content script on `huggingface.co`, `civarchive.com` | Shows the download panel on file, repository and model pages. On a HuggingFace repository, the list of its files is read from HuggingFace's own file-list API by the page's script when the user opens the panel (as the signed-in user, like the page itself). Only the files' SHA256 go further, to the user's own Model Librarian, to mark the ones they have. |
+| Optional host `http://*/*`, `https://*/*` | Requested in two cases, each from the user's click and only for the addresses concerned. (1) The user turns on a picture site in the popup (Pixiv, X, DeviantArt, Danbooru, Gelbooru, Safebooru, yande.re, Konachan, e621 or Pawchive): the extension then shows its Save button there, reads the post the user saves, and on Danbooru, Gelbooru, Safebooru and e621 shows + Character. Turning the site off gives the access back. (2) The user sets a ComfyUI address on another computer (for example over Tailscale). |
 
 **Remote code:** No, I am not using remote code. All scripts are packaged with the extension.
 
-**Data usage.** Model Librarian handles the following. It goes only to the user's own ComfyUI and their Downloads folder, and is never sent to the developer.
-- ☑ **Website content:** model details on CivitAI, HuggingFace and CivArchive pages, and the pictures, titles, artists and tags of pictures the user saves.
-- ☑ **Web history:** the address of the page a saved picture or model came from, kept in its note.
+**Data usage.** Model Librarian handles the following. It goes to the user's own ComfyUI and their Downloads folder, and is never sent to the developer. Public APIs are asked for what the user is looking at: CivitAI's, without cookies, with the number of the model on the page (its versions and files) or of the image the user saves (its file, poster and generation data); Danbooru's, without cookies, with the tags of a post's characters when the user adds them, and with the post's number when they do so, or save a picture, on Danbooru; e621's, without cookies, with the number of the post whose characters the user adds; and HuggingFace's file list for the repository whose panel the user opens, asked by the page's own script.
+- ☑ **Website content:** model details on CivitAI, HuggingFace and CivArchive pages, and the pictures, videos, titles, artists and tags of what the user saves.
+- ☑ **Web history:** the address of the page a saved picture, video or model came from, kept in its note.
 - Everything else (personal identity, health, financial, authentication, communications, location, user activity): not handled.
 
 **Certify all three:**
@@ -112,13 +113,15 @@ The screenshots use the README captures in `docs/images/`, taken on staged pages
 - ☑ I do not use or transfer user data for purposes that are unrelated to my item's single purpose.
 - ☑ I do not use or transfer user data to determine creditworthiness or for lending purposes.
 
-**Privacy policy URL:** `privacy.html` on the Model Librarian suite site, once it's live. It must be up before you submit.
+**Privacy policy URL:** `https://librarian.eternalpose.io/privacy.html`
+
+It's served by GitHub Pages from EY4O/ComfyUI-Model-Librarian's `docs/` folder (custom domain in `docs/CNAME`), so editing `docs/privacy.html` there and pushing publishes it.
 
 ---
 
 ## Distribution tab
 
-- **Visibility:** Public (Linemark started as Unlisted; this one launches with the suite on 3 Nov).
+- **Visibility:** Public.
 - **Regions:** all.
 
 ## Publishing from GitHub
@@ -157,7 +160,7 @@ The same ZIP goes to [Partner Center](https://partner.microsoft.com/dashboard/mi
 
 ## Before you submit
 
-1. `node --test`: all tests pass.
+1. `python tools/check.py`: the unit tests and the four browser suites pass.
 2. Bump `"version"` in `manifest.json` for every upload.
-3. `python tools/package.py`, then upload `dist/model-librarian-<version>.zip`.
-4. The privacy policy page is live.
+3. Push to main: the workflow builds the ZIP and submits it. By hand instead: `python tools/package.py`, then upload `dist/model-librarian-<version>.zip`.
+4. The privacy policy page at https://librarian.eternalpose.io/privacy.html loads.
