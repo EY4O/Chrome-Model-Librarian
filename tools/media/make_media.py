@@ -72,9 +72,12 @@ CARDS = [(3001, "Aurora Diffusion", "have"), (3002, "Ink Wash Style", None), (30
 
 
 def art(n: int, w: int | None = None) -> bytes:
-    with Image.open(os.path.join(SAMPLES, f"{(n - 1) % 16 + 1}.png")) as im:
-        if w:
-            im = im.resize((w, int(w * im.height / im.width)))
+    path = os.path.join(SAMPLES, f"{(n - 1) % 16 + 1}.jpg")
+    if not w:
+        with open(path, "rb") as f:
+            return f.read()
+    with Image.open(path) as im:
+        im = im.resize((w, int(w * im.height / im.width)), Image.LANCZOS)
         buf = io.BytesIO()
         im.convert("RGB").save(buf, "JPEG", quality=88)
         return buf.getvalue()
@@ -122,7 +125,7 @@ async def civitai(request: web.Request):
     p = request.path
     if p.startswith("/samples/"):
         n = int(p.rsplit("/", 1)[1].split(".")[0])
-        return web.Response(body=art(n, 420), content_type="image/jpeg")
+        return web.Response(body=art(n), content_type="image/jpeg")
     if p.startswith("/api/v1/models/"):
         m = MODELS.get(int(p.rstrip("/").rsplit("/", 1)[1]))
         return web.json_response(m) if m else web.json_response({"error": "not found"}, status=404)
@@ -133,12 +136,12 @@ async def civitai(request: web.Request):
     if p.startswith("/models/"):
         mid = int(p.split("/")[2])
         m = MODELS.get(mid, MODELS[3001])
-        imgs = "".join(f"<img src='/samples/{k}.jpg' style='width:140px;border-radius:10px;margin-right:8px'>" for k in (3, 7, 11))
-        return page(m["name"], f"<div class='hero'><img src='/samples/{mid % 16 + 1}.jpg'><div class='meta'><span class='tag'>{m['type']}</span>"
+        imgs = "".join(f"<img src='/samples/{k}.jpg' style='width:140px;border-radius:10px;margin-right:8px'>" for k in (14, 15, 16))
+        return page(m["name"], f"<div class='hero'><img src='/samples/{1 if mid == 3001 else 2}.jpg'><div class='meta'><span class='tag'>{m['type']}</span>"
                                f"<span class='tag'>{m['modelVersions'][0]['baseModel']}</span><h1>{m['name']}</h1><p>Sample model page for the extension's screenshots.</p>"
                                f"<div>{imgs}</div></div></div>")
     if p.startswith("/images/"):
-        return page("Image", f"<div class='hero'><img src='/samples/5.jpg'><div class='meta'><h1>Lighthouse at dusk</h1>"
+        return page("Image", f"<div class='hero'><img src='/samples/13.jpg'><div class='meta'><h1>Lighthouse at dusk</h1>"
                              f"<div class='prompt'>{RECIPE['recipe']['prompt']['positive']}</div>"
                              f"<p><span class='tag'>Aurora Diffusion</span><span class='tag'>Paper Cut Style</span><span class='tag'>Ink Wash Style</span></p></div></div>")
     return web.Response(status=404)
@@ -172,7 +175,7 @@ async def ml(request: web.Request):
     p = request.path.replace("/api/sm-fetcher", "/sm-fetcher")
     body = await request.json() if request.can_read_body else {}
     if p == "/sm-fetcher/ext/hello":
-        return web.json_response({"app": "model-librarian", "version": "1.15.3", "models_root": "D:\\ComfyUI\\models", "free_bytes": 412 * GB,
+        return web.json_response({"app": "model-librarian", "version": "1.29.0", "models_root": "D:\\ComfyUI\\models", "free_bytes": 412 * GB,
                                   "civitai_key": True, "active_downloads": 1, "system": SYSTEM})
     if p == "/sm-fetcher/ext/lookup":
         models = {str(i): {"status": st, "files": 1, "update": {"version_id": 1, "name": "v2"} if st == "update" else None}
@@ -184,7 +187,7 @@ async def ml(request: web.Request):
             {"folder": "text_encoders", "name": "qwen3vl_4b_fp8_scaled.safetensors", "url": "https://huggingface.co/x", "have": "qwen3vl_4b_fp8_scaled.safetensors", "alt": None, "size": int(4.88 * GB)},
             {"folder": "vae", "name": "qwen_image_vae.safetensors", "url": "https://huggingface.co/x", "have": None, "alt": None, "size": None}]})
     if p == "/sm-fetcher/recipe/analyze":
-        return web.json_response({**RECIPE, "thumb": data_url(5)})
+        return web.json_response({**RECIPE, "thumb": data_url(13)})
     if p == "/sm-fetcher/ext/download-url":
         return web.json_response({"status": "planned", "file": "sample_te_fp8.safetensors", "size": int(4.89 * GB), "sha256": "ab" * 32,
                                   "folder": body.get("folder"), "rel": "sample_te_fp8.safetensors"})
@@ -200,8 +203,6 @@ async def ml(request: web.Request):
         return web.json_response({"status": "started", "job": {"id": jid, "status": "downloading", "done": 0, "total": JOBS[jid][1]}})
     if p in ("/sm-fetcher/ext/download", "/sm-fetcher/download", "/sm-fetcher/ext/companion-download"):
         return web.json_response({"status": "started", "job": {"id": "job-x", "status": "queued", "done": 0, "total": 0}})
-    if p == "/prompto/status":
-        return web.json_response({"capture_kinds": ["prompt", "recipe"]})
     return web.json_response({"error": "not staged"}, status=404)
 
 
@@ -328,7 +329,10 @@ async def shot(c, path, rect=None, pad=14):
     if rect:
         clip = {"x": max(0, rect["x"] - pad), "y": max(0, rect["y"] - pad), "width": rect["width"] + 2 * pad, "height": rect["height"] + 2 * pad, "scale": 1}
     r = await c.call("Page.captureScreenshot", format="png", **({"clip": clip} if clip else {}))
-    open(path, "wb").write(base64.b64decode(r["data"]))
+    im = Image.open(io.BytesIO(base64.b64decode(r["data"]))).convert("RGB")
+    if im.width > 1600:  # (a whole page at twice its size is more than the README shows)
+        im = im.resize((1600, round(1600 * im.height / im.width)), Image.LANCZOS)
+    im.save(path, optimize=True)
     print("  wrote", os.path.relpath(path, EXT))
 
 
@@ -437,6 +441,10 @@ async def capture(out: str):
         ws, c = await tab("https://civitai.com/models/3001/aurora-diffusion?modelVersionId=30011")
         await open_panel(c, f"{R}.querySelector('.rec') && {R}.querySelector('.needs .row .state, .needs .row button.dl')")
         await shot(c, os.path.join(out, "panel-best.png"), await panel_rect(c))
+        # the same page whole, with the panel in its corner: the picture at the top of the README
+        await c.call("Emulation.setDeviceMetricsOverride", width=1180, height=740, deviceScaleFactor=2, mobile=False)
+        await asyncio.sleep(0.6)
+        await shot(c, os.path.join(out, "hero.png"))
         await ws.close()
 
         # a paid-for-now model: get it on the day it's free
@@ -483,7 +491,7 @@ async def capture(out: str):
         await m.js("location.reload(); true")
         await m.wait("document.querySelectorAll('#queue .item').length === 3 && document.querySelector('#conn').innerText.includes('Connected')", 15)
         await asyncio.sleep(1)
-        h = await m.js("document.querySelector('#settings').getBoundingClientRect().top")
+        h = await m.js("document.querySelector('#queue').getBoundingClientRect().bottom + 5")  # (down to the end of Downloads)
         await shot(m, os.path.join(out, "popup.png"), {"x": 0, "y": 0, "width": 380, "height": h}, pad=0)
         await m.js("document.getElementById('settings').open = true; true")
         await m.wait("document.querySelectorAll('#targets label').length >= 2", 15)
