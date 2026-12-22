@@ -162,12 +162,12 @@ globalThis.MLShared = (() => {
     const who = tag(character);
     return artist ? `__${who ? who + "_" : ""}drawn_by_${tag(artist)}__${md5}${ext}` : `${md5}${ext}`;
   }
-  // Twitter Media Downloader's kind of name: <handle>-<post id>-<yyyymmdd_hhmmss>-img<n>.<ext>
-  function tweetName(handle, id, when, n, ext) {
+  // Twitter Media Downloader's kind of name: <handle>-<post id>-<yyyymmdd_hhmmss>-img<n>.<ext> (kind: gif for a GIF)
+  function tweetName(handle, id, when, n, ext, kind = "img") {
     const d = when ? new Date(when) : null;
     const p = (x) => String(x).padStart(2, "0");
     const stamp = d && !isNaN(d) ? `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}_${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}` : "00000000_000000";
-    return `${handle}-${id}-${stamp}-img${n}${ext}`;
+    return `${handle}-${id}-${stamp}-${kind}${n}${ext}`;
   }
   // DeviantArt's own name for a download: <title>_by_<artist>_d<id in base 36>
   function deviationName(slug, artist, id, ext) {

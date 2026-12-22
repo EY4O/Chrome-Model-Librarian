@@ -7,7 +7,7 @@ import * as Q from "./lib/queue.js";
 import { fetchImage, fetchModel, normalizeModel } from "./lib/civitai.js";
 import { assess, recommend, gpuName, needsTextEncoder, textEncoderOf } from "./lib/fit.js";
 import { FOLDER, NOTE, civitaiImage, civitaiItem, civitaiPicture, fileNameFor, fullSize, noteFor, recipeFileName, recipeNote, saveStatus, withExt } from "./lib/gallery.js";
-import { parametersText } from "./lib/embed.js";
+import { EXT, MIME, parametersText } from "./lib/embed.js";
 import * as B from "./lib/booru.js";
 import { askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "./lib/asks.js";
 
@@ -319,20 +319,26 @@ async function bestFile(host, modelId, versionId = null) {
 // Each picture goes into Downloads\Model Librarian Gallery, and beside it <its name>.mlg.json: the page it's from, the
 // artist, the title and the tags, which the Gallery's New downloads reads as it files it. Nothing needs the Gallery to be
 // open. Chrome's download bubble is kept quiet meanwhile (two files a picture would fill it).
+// timeout: how long it may go without getting any further (a big video may take much longer than that in all)
 function downloaded(id, timeout = 5 * 60 * 1000) {
   return new Promise((resolve, reject) => {
+    let got = -1, since = Date.now();
     // (asked every few seconds too: a call to Chrome keeps this worker alive through a slow download, where waiting
     // for an event alone may see it stopped; and an event missed is caught)
     const poll = setInterval(() => check().catch(() => {}), 5000);
-    const done = (fn, v) => { chrome.downloads.onChanged.removeListener(watch); clearTimeout(t); clearInterval(poll); fn(v); };
+    const done = (fn, v) => { chrome.downloads.onChanged.removeListener(watch); clearInterval(poll); fn(v); };
     const check = async () => {
       const [d] = await chrome.downloads.search({ id });
       if (!d) return done(reject, new Error("The download went away"));
       if (d.state === "complete") return done(resolve, d);
       if (d.state === "interrupted") return done(reject, new Error(d.error ? `Couldn't download it (${d.error.toLowerCase().replace(/_/g, " ")})` : "Couldn't download it"));
+      if (d.bytesReceived !== got) { got = d.bytesReceived; since = Date.now(); }
+      else if (Date.now() - since > timeout) {  // (given up on: not left running, to turn up later without its note)
+        chrome.downloads.cancel(id).catch(() => {});
+        done(reject, new Error("The download stopped getting any further"));
+      }
     };
     const watch = (delta) => { if (delta.id === id && delta.state) check(); };
-    const t = setTimeout(() => done(reject, new Error("The download took too long")), timeout);
     chrome.downloads.onChanged.addListener(watch);
     check();
   });
@@ -349,7 +355,9 @@ async function hold(url, how = {}) {  // how: {read, parameters} for a picture t
       .catch((e) => { if (!/single offscreen/i.test(e.message)) throw e; }).finally(() => { offscreen = null; });
     await offscreen;
   }
-  const r = await chrome.runtime.sendMessage({ target: "offscreen", type: "hold", url, ...how });
+  // (a big picture, or an animation being made one file, takes a while: a call to Chrome now and then keeps this worker alive for the answer)
+  const awake = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000);
+  const r = await chrome.runtime.sendMessage({ target: "offscreen", type: "hold", url, ...how }).finally(() => clearInterval(awake));
   if (!r || r.error) throw new Error(r && r.error ? `Couldn't get it: ${r.error}` : "Couldn't get it");
   return r;
 }
@@ -394,7 +402,7 @@ async function withCivitai(list) {
     if (!asked.has(page)) asked.set(page, fetchImage(new URL(page).hostname, page.split("/").pop(), quickly(8000)).catch(() => null));  // (never holding the save up)
     const item = await asked.get(page);
     const found = item && civitaiItem(item, page);
-    if (!found || found.video || civitaiPicture(found.src).id !== pic.id) continue;
+    if (!found || civitaiPicture(found.src).id !== pic.id) continue;
     const { video, ...known } = found;
     Object.assign(it, known, { title: undefined, name: undefined, parameters: parametersText(item) });
   }
@@ -409,7 +417,6 @@ async function civitaiSave(msg, tabId) {
   const id = page.split("/").pop();
   const item = await fetchImage(new URL(page).hostname, id, quickly(15000)).catch(() => null);
   let it = item ? civitaiItem(item, page) : null;
-  if (it && it.video) return { error: "This one is a video: videos can't be saved for the Gallery yet." };
   if (it) it = { ...it, video: undefined, parameters: parametersText(item) };
   else {
     const shown = civitaiPicture(msg.shown);
@@ -479,7 +486,8 @@ async function saveList(list, tabId, step = null) {
   await hush(true);
   let saved = 0, bare = 0;  // (bare: saved without the note beside it)
   // gen: what became of each one's generation data, for a CivitAI picture ("file": it came with its own; "written":
-  // CivitAI's was written into it; "unwritten": CivitAI lists some, which this kind of file can't be given; "none")
+  // CivitAI's was written into it; "unwritten": CivitAI lists some, which this kind of file can't be given; "video":
+  // a video, saved as it was uploaded; "none")
   const failed = [], gen = [];
   try {
     for (const [i, raw] of list.entries()) {
@@ -488,16 +496,19 @@ async function saveList(list, tabId, step = null) {
       gen.push(null);
       try {
         let held = null, name = fileNameFor(it, list.length > 1 && !it.name ? i : 0);
-        if (REFERRED.test(it.src)) held = (await hold(it.src)).url;  // (Pixiv: fetched with its referrer, then downloaded from here)
+        if (REFERRED.test(it.src)) {  // (Pixiv: fetched with its referrer, then downloaded from here; an animation is made one file on the way)
+          const r = await hold(it.src, Array.isArray(it.frames) ? { frames: it.frames.slice(0, 1000) } : {});
+          held = r.url;
+          name = withExt(name, r.ext);
+        }
         else if (CIVITAI_FILE.test(it.src)) {
           // (CivitAI: read first. Its address says .jpeg whatever the file is, and a file with no generation data of
           // its own is given CivitAI's. Its picture server lets any site read it: no permission is needed for that.)
-          let r = await hold(it.src, { read: true, parameters: it.parameters || "" });
-          if (r.video && raw.src !== it.src) { it.src = raw.src; r = await hold(raw.src, { read: true }); }  // (a video's still: the still, as the page shows it)
-          if (r.video) throw new Error("It's a video: videos can't be saved for the Gallery yet");
-          held = r.url;
-          name = withExt(name, r.ext);
-          gen[i] = r.had ? "file" : r.wrote ? "written" : it.parameters ? "unwritten" : "none";
+          const r = await hold(it.src, { read: true, parameters: it.parameters || "" });
+          const kind = r.video ? Object.keys(MIME).find((k) => MIME[k] === r.video) || "mp4" : null;
+          held = r.url || null;  // (a video isn't read, it may be very big: it is downloaded as it was uploaded)
+          name = withExt(name, kind ? EXT[kind] : r.ext);
+          gen[i] = kind ? "video" : r.had ? "file" : r.wrote ? "written" : it.parameters ? "unwritten" : "none";
         }
         const release = () => { if (held) chrome.runtime.sendMessage({ target: "offscreen", type: "release", url: held }).catch(() => {}); };
         const id = await chrome.downloads.download({ url: held || it.src, filename: `${FOLDER}/${name}`,
@@ -530,21 +541,28 @@ async function galleryPage(tabId) {
   try {
     const r = await chrome.tabs.sendMessage(tabId, { type: "galleryPage" });
     if (r && r.items && r.items.length) return r;
+    if (r && r.cant) return { items: [], known: true, error: r.cant };
   } catch {} // no reader on this page
   const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId }, func: () => {
     const seen = new Set();
+    const films = [...document.querySelectorAll("video")].map((v) => ({ v, src: v.currentSrc || v.src }))
+      .filter(({ v, src }) => /^https?:/.test(src) && v.clientWidth >= 300 && v.clientHeight >= 200)  // (one played in pieces has a blob: address: no file to save)
+      .map(({ v, src }) => ({ src, thumb: v.poster || undefined, ext: ".mp4", page: location.href, title: document.title }));
     return [...document.images].filter((i) => i.naturalWidth >= 300 && i.naturalHeight >= 200 && /^https?:/.test(i.currentSrc || i.src))
-      .map((i) => ({ src: i.currentSrc || i.src, thumb: i.src, page: location.href, title: document.title }))
+      .map((i) => ({ src: i.currentSrc || i.src, thumb: i.src, page: location.href, title: document.title })).concat(films)
       .filter((x) => !seen.has(x.src) && seen.add(x.src)).slice(0, 100);
   } }).catch(() => [{}]);
   return { items: result || [], known: false };
 }
 
-// a picture right-clicked: what the site's reader knows of it, else the picture and its page
-async function saveImage(src, tab) {
+// a picture or video right-clicked: what the site's reader knows of it, else itself and its page
+async function saveImage(src, tab, video = false) {
   let items = null;
   if (tab && tab.id != null) items = await chrome.tabs.sendMessage(tab.id, { type: "galleryItemsFor", src }).catch(() => null);
   if (!Array.isArray(items) || !items.length) items = [{ src, page: tab && tab.url, title: tab && tab.title }];
+  if (video) items = items.map((it) => ({ ext: ".mp4", ...it }));  // (for an address that doesn't say what the file is)
+  const cant = items[0].cant || (video && !/^https?:/.test(String(items[0].src || "")) ? "This site plays the video in pieces and gives no file of it, so it can't be saved." : "");
+  if (cant) return void chrome.notifications?.create(`ml-gallery-${Date.now()}`, { type: "basic", iconUrl: "icons/icon128.png", title: "Can't save it", message: cant });
   const r = await gallerySave(items, tab && tab.id);
   const unread = items[0].asShown === "unread";  // (a known site's post that couldn't be read: the picture as the page shows it)
   chrome.notifications?.create(`ml-gallery-${Date.now()}`, { type: "basic", iconUrl: "icons/icon128.png",
@@ -841,7 +859,7 @@ function setupMenu() {
   if (!chrome.contextMenus) return;
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: "ml-download", title: "Download with Model Librarian", contexts: ["link"], targetUrlPatterns: LINKS });
-    chrome.contextMenus.create({ id: "ml-gallery", title: "Save to Model Librarian Gallery", contexts: ["image"] });
+    chrome.contextMenus.create({ id: "ml-gallery", title: "Save to Model Librarian Gallery", contexts: ["image", "video"] });
     chrome.contextMenus.create({ id: "ml-characters", title: "Add characters from this post", contexts: ["page"], documentUrlPatterns: CHAR_POSTS });
   });
 }
@@ -865,7 +883,7 @@ async function downloadLink(url) {
 }
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "ml-download" && info.linkUrl) downloadLink(info.linkUrl);
-  if (info.menuItemId === "ml-gallery" && info.srcUrl) saveImage(info.srcUrl, tab);
+  if (info.menuItemId === "ml-gallery" && info.srcUrl) saveImage(info.srcUrl, tab, info.mediaType === "video");
   if (info.menuItemId === "ml-characters" && tab && tab.id != null) openCharacters(tab, info.pageUrl || tab.url);
 });
 

@@ -103,10 +103,12 @@ async function check() { const st = await send({ type: "pump" }); if (st && st.c
 // ---------------------------------------------------------------- Save from this page (for Model Librarian Gallery)
 // the post's pictures (a known site: full size, with the artist) or the page's big pictures, all ticked: untick, then save
 let picks = [];
+const isFilm = (it) => !!it.frames || it.ext === ".mp4" || /\.(mp4|webm|mov|m4v)$/i.test(it.name || String(it.src).split(/[?#]/)[0]);
 function drawPicks() {
   $("galleryList").replaceChildren(...picks.map((p, i) => h("label", { class: "pick" + (p.on ? " on" : ""), title: p.item.name || p.item.src },
     h("input", { type: "checkbox", checked: p.on, onchange: (e) => { picks[i].on = e.target.checked; drawPicks(); } }),
-    h("img", { src: p.item.thumb || p.item.src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }))));
+    p.item.thumb || !isFilm(p.item) ? h("img", { src: p.item.thumb || p.item.src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : null,
+    isFilm(p.item) ? h("span", { class: "film", title: "Video" }, "▶") : null)));
   const n = picks.filter((p) => p.on).length;
   $("gallerySave").textContent = n ? `Save ${n}` : "Save";
   $("gallerySave").disabled = !n || saving;
@@ -117,8 +119,9 @@ $("galleryPick").onclick = async () => {
   const r = tab ? await send({ type: "galleryPage", tabId: tab.id }) : null;
   picks = ((r && r.items) || []).map((item) => ({ item, on: true }));
   $("galleryList").hidden = $("galleryActs").hidden = !picks.length;
-  $("galleryMsg").textContent = !picks.length ? (r && r.error) || "No pictures to save on this page."
-    : r.known ? `${picks.length} from this post, full size, with the artist and tags.` : `${picks.length} pictures on this page.`;
+  $("galleryMsg").textContent = !picks.length ? (r && r.error) || "No pictures or videos to save on this page."
+    : r.known ? `${picks.length} from this post, full size, with the artist and tags.`
+      : `${picks.length} ${picks.some((p) => isFilm(p.item)) ? "pictures and videos" : "pictures"} on this page.`;
   drawPicks();
 };
 $("galleryAll").onclick = () => { picks.forEach((p) => { p.on = true; }); drawPicks(); };

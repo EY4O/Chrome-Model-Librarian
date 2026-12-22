@@ -66,6 +66,7 @@ test("the names pictures are saved under: ones the Gallery reads who made it fro
   assert.equal(S.booruName("0123456789abcdef0123456789abcdef", ".png", ""), "0123456789abcdef0123456789abcdef.png");
   assert.equal(S.booruName("0123456789abcdef0123456789abcdef", ".jpg", "a/b:c*d", "x<y>|z"), "__xyz_drawn_by_abcd__0123456789abcdef0123456789abcdef.jpg", "nothing a file name can't hold");
   assert.equal(S.tweetName("inkling_jp", "1712345678901234567", "2024-04-05T10:11:12.000Z", 1, ".jpg"), "inkling_jp-1712345678901234567-20240405_101112-img1.jpg");
+  assert.equal(S.tweetName("inkling_jp", "1712345678901234999", "2024-04-06T10:11:12.000Z", 1, ".mp4", "gif"), "inkling_jp-1712345678901234999-20240406_101112-gif1.mp4", "a GIF, which X keeps as an MP4");
   assert.equal(S.tweetName("inkling_jp", "17", "", 2, ".png"), "inkling_jp-17-00000000_000000-img2.png", "no time on the post");
   assert.equal(S.tweetName("inkling_jp", "17", "not a time", 2, ".png"), "inkling_jp-17-00000000_000000-img2.png");
   assert.equal(S.deviationName("Sunset-Study", "SomeArtist", "987654321", ".png"), `sunset_study_by_someartist_d${(987654321).toString(36)}.png`);

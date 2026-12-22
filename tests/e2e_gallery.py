@@ -14,6 +14,8 @@ copies of the sites it knows (never the real sites): Pixiv, X, Danbooru and Pawc
     it says to reload the page
   - a post's description is read as text: markup in it does nothing on the page (no script runs, nothing is fetched)
   - a picture site's script can only ask to save pictures: it can't queue a model download or change the settings
+  - videos: a Pixiv animation made one animated WebP, a GIF on X, a booru's video, a CivitAI video; an X video, which
+    has no file to save, says so
 
 The extension is pointed at a port nothing listens on first, so a ComfyUI of yours that happens to be running is
 never asked anything.
@@ -33,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 from aiohttp import web
 from PIL import Image
@@ -40,11 +43,11 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import ROOTS, Own, R, close_pages, open_panel, own, worker  # noqa: E402
+from e2e_util import ROOTS, SITES_AT, Own, R, close_pages, open_panel, own, worker  # noqa: E402
 
 HOSTS = ["www.pixiv.net", "i.pximg.net", "x.com", "pbs.twimg.com", "danbooru.donmai.us", "pawchive.pw", "n2.pawchive.pw", "img.pawchive.pw",
          "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net",
-         "civitai.com", "image.civitai.com", "blobs-b2.civitai.com"]
+         "civitai.com", "image.civitai.com", "blobs-b2.civitai.com", "video.twimg.com"]
 SEEN = []  # (host, path, referer) of every request
 
 
@@ -60,6 +63,26 @@ def png(color, size=(640, 900)) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", size, color).save(out, "PNG")
     return out.getvalue()
+
+
+# ---- videos. (Files that begin as an MP4 or a WebM does and go on with anything: they are saved, never played)
+MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + bytes(range(256)) * 40
+WEBM = b"\x1a\x45\xdf\xa3" + bytes(range(256)) * 30
+FRAMES = [((200, 40, 40), 80), ((40, 200, 40), 120), ((40, 40, 200), 1000)]  # a Pixiv animation: each frame, and how long it's shown
+
+
+def ugoira() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+        for i, (color, _) in enumerate(FRAMES):
+            f = io.BytesIO()
+            Image.new("RGB", (640, 400), color).save(f, "JPEG", quality=92)
+            z.writestr(f"{i:06d}.jpg", f.getvalue())
+    return out.getvalue()
+
+
+def film(body, kind):
+    return web.Response(body=body, content_type=kind)
 
 
 # ---- CivitAI: image pages, its API's answer for each, and its picture server (which sends a picture's original on to a
@@ -83,6 +106,7 @@ CIV = {  # an image's number -> the picture's name on the picture server, the fi
     "2002": ("c0000000-0000-4000-8000-000000002002", picture("JPEG", (60, 120, 200), exif=_own), "image/jpeg", True),     # came with its own
     "2003": ("c0000000-0000-4000-8000-000000002003", picture("JPEG", (90, 160, 90)), "image/jpeg", False),                # the API doesn't show it
     "2004": ("c0000000-0000-4000-8000-000000002004", picture("WEBP", (160, 90, 160), lossless=True), "image/webp", True), # a kind of file nothing is written into
+    "2006": ("c0000000-0000-4000-8000-000000002006", MP4, "video/mp4", True),                                             # a video
     "2005": ("c0000000-0000-4000-8000-000000002005", picture("JPEG", (220, 200, 80)), "image/jpeg", True),                # saved from the page, not from the panel
 }
 CIV_OTHER = ("c0000000-0000-4000-8000-000000009999", picture("PNG", (30, 30, 30)), "image/png")  # another picture shown on an image's page
@@ -102,7 +126,7 @@ def civitai(host, request):
         n = request.query.get("imageId", "")
         CIV_ASKED.append((dict(request.query), request.headers.get("Cookie", "")))
         shown = n in CIV and CIV[n][3]
-        return web.json_response({"items": [{"id": int(n), "url": f"https://image.civitai.com/{CIV_KEY}/{CIV[n][0]}/original=true/{CIV[n][0]}.jpeg", "type": "image", "username": "lantern_maker",
+        return web.json_response({"items": [{"id": int(n), "url": f"https://image.civitai.com/{CIV_KEY}/{CIV[n][0]}/original=true/{CIV[n][0]}.jpeg", "type": "video" if n == "2006" else "image", "username": "lantern_maker",
                                              "postId": 9, "meta": None if n == "2002" else CIV_META}] if shown else [], "metadata": {}})
     if host == "image.civitai.com":
         parts = path.strip("/").split("/")  # key / picture / how it's cut down / name
@@ -144,6 +168,17 @@ async def sites(request: web.Request):
         if path == "/ajax/illust/555/pages":
             base = "https://i.pximg.net/img-original/img/2024/01/01/00/00/00/555_p{}.png"
             return web.json_response({"error": False, "body": [{"urls": {"original": base.format(n), "small": base.format(n)}} for n in (0, 1)]})
+        if path == "/en/artworks/700":  # an animation: Pixiv's page draws it on a canvas
+            return html("Waves", "<canvas width=600 height=400 style='display:block'></canvas>")
+        if path == "/ajax/illust/700":
+            return web.json_response({"error": False, "body": {"illustTitle": "Waves", "illustType": 2, "userName": "Mika", "userId": "42", "tags": {"tags": [{"tag": "sea"}]},
+                                                                "urls": {"small": "https://i.pximg.net/c/540x540_70/img-master/img/2024/03/01/00/00/00/700_master1200.jpg"}}})
+        if path == "/ajax/illust/700/pages":
+            return web.json_response({"error": False, "body": [{"urls": {"original": "https://i.pximg.net/img-original/img/2024/03/01/00/00/00/700_ugoira0.jpg"}}]})
+        if path == "/ajax/illust/700/ugoira_meta":
+            return web.json_response({"error": False, "body": {"src": "https://i.pximg.net/img-zip-ugoira/img/2024/03/01/00/00/00/700_ugoira600x600.zip",
+                                                                "originalSrc": "https://i.pximg.net/img-zip-ugoira/img/2024/03/01/00/00/00/700_ugoira1920x1080.zip", "mime_type": "image/jpeg",
+                                                                "frames": [{"file": f"{i:06d}.jpg", "delay": ms} for i, (_, ms) in enumerate(FRAMES)]}})
         if path == "/en/artworks/600":  # a set whose originals come slowly: time to close the popup while they're saved
             return html("Tide", "<img src='https://i.pximg.net/c/600x1200_90/img-master/img/2024/02/01/00/00/00/600_p0_master1200.jpg' width=600 height=800>")
         if path == "/ajax/illust/600":
@@ -154,6 +189,8 @@ async def sites(request: web.Request):
     if host == "i.pximg.net":  # Pixiv's originals: only with Pixiv as the referrer
         if not request.headers.get("Referer", "").startswith("https://www.pixiv.net/"):
             return web.Response(status=403, text="no referrer")
+        if path.endswith("700_ugoira1920x1080.zip"):
+            return film(ugoira(), "application/zip")
         if "/img-original/" in path and "/600_p" in path:
             await asyncio.sleep(1.5)
         return img((40, 90, 160))
@@ -163,6 +200,15 @@ async def sites(request: web.Request):
             <img src='https://pbs.twimg.com/media/GAbc123?format=jpg&name=small' width=600 height=800>
             <div role='link'><a href='/someone_else/status/99'><time datetime='2024-01-01T00:00:00.000Z'>Jan 1</time></a>
               <img src='https://pbs.twimg.com/media/GQuoted?format=jpg&name=small' width=300 height=300></div></article>""")
+    # (X's player lays its controls over the video: the mouse is on them, never on the video itself)
+    if host == "x.com" and path in ("/inkling_jp/status/1712345678901234999", "/inkling_jp/status/1712345678901235000"):
+        gif = path.endswith("999")
+        return html("Post", f"""<article><a href='{path}'><time datetime='2024-04-06T10:11:12.000Z'>Apr 6</time></a><div data-testid='tweetText'>Waves #sea</div>
+            <div style='position:relative;width:600px;height:400px'><video {"src='https://video.twimg.com/tweet_video/GAwaves.mp4'" if gif else ""} width=600 height=400></video>
+            <div id='controls' style='position:absolute;inset:0'></div></div></article>
+            {"" if gif else "<script>document.querySelector('video').src = URL.createObjectURL(new MediaSource())</script>"}""")
+    if host == "video.twimg.com":
+        return film(MP4, "video/mp4")
     if host == "pbs.twimg.com":  # (a JPEG, as format=jpg says)
         size = (1200, 1600) if request.query.get("name") == "orig" else (600, 800)
         out = io.BytesIO()
@@ -177,6 +223,15 @@ async def sites(request: web.Request):
                                       "tag_string_general": "1girl solo", "preview_file_url": "https://danbooru.donmai.us/data/sample-0123456789abcdef0123456789abcdef.jpg"})
         if path == "/posts/779":  # a post Danbooru won't describe (its JSON fails): saved as shown, and said so
             return html("Post 779", "<img id='image' src='https://danbooru.donmai.us/data/sample-22222222222222222222222222222222.png' width=600 height=800>")
+        if path == "/posts/780":  # an animation from Pixiv: a zip there, and the video Danbooru made of it
+            return html("Post 780", "<video id='image' src='https://danbooru.donmai.us/data/sample/sample-44444444444444444444444444444444.webm' width=600 height=400></video>")
+        if path == "/posts/780.json":
+            return web.json_response({"id": 780, "file_url": "https://danbooru.donmai.us/data/44444444444444444444444444444444.zip", "md5": "44444444444444444444444444444444",
+                                      "large_file_url": "https://danbooru.donmai.us/data/sample/sample-44444444444444444444444444444444.webm", "file_ext": "zip", "tag_string_artist": "ren_ito",
+                                      "tag_string_character": "", "tag_string_copyright": "original", "tag_string_general": "animated sea",
+                                      "preview_file_url": "https://danbooru.donmai.us/data/sample-44444444444444444444444444444444.jpg"})
+        if path.endswith(".webm"):
+            return film(WEBM, "video/webm")
         if path == "/posts/779.json":
             return web.Response(status=500, text="oops")
         if path.startswith("/data/"):
@@ -221,6 +276,11 @@ async def sites(request: web.Request):
             <li class='tag-type-general'><a href='index.php?page=post&s=list&tags=night'>night</a></li></ul>
             <img id='image' src='https://img3.gelbooru.com/samples/ab/cd/sample_0123456789abcdef0123456789abcd12.jpg' width=600 height=800>
             <a href='https://img3.gelbooru.com/images/ab/cd/0123456789abcdef0123456789abcd12.png'>Original image</a>""")
+    if host == "gelbooru.com" and request.query.get("id") == "56":
+        return html("Post", """<ul><li class='tag-type-artist'><a href='index.php?page=wiki&s=list&search=ren'>?</a> <a href='index.php?page=post&s=list&tags=ren_ito'>ren ito</a></li></ul>
+            <video id='gelcomVideoPlayer' width=600 height=400><source src='https://img3.gelbooru.com//images/ef/01/5555555555555555555555555555eeee.mp4' type='video/mp4'></video>""")
+    if host == "img3.gelbooru.com" and path.endswith(".mp4"):
+        return film(MP4, "video/mp4")
     if host == "img3.gelbooru.com":
         return img((90, 90, 200))
     return web.Response(status=404, text="not staged")
@@ -231,7 +291,7 @@ async def run(check, downloads):
     os.makedirs(os.path.join(profile, "Default"))
     with open(os.path.join(profile, "Default", "Preferences"), "w") as f:  # (downloads into the throwaway folder, without asking)
         json.dump({"download": {"default_directory": downloads, "prompt_for_download": False}, "savefile": {"default_directory": downloads}}, f)
-    rules = ", ".join(f"MAP {h} 127.0.0.1" for h in HOSTS)
+    rules = ", ".join(f"MAP {h} {SITES_AT}" for h in HOSTS)
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
                              f"--host-resolver-rules={rules}", "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
@@ -462,6 +522,77 @@ async def run(check, downloads):
             check(await swc.js("chrome.storage.local.get({ gsave: null }).then((s) => s.gsave)") is None, "  once")
         await ws.close()
 
+        # ---- videos: the button on a site's player (whose controls lie over the video), and what is saved
+        async def film_button(url, selector):
+            ws, c = await M.tab("about:blank", scale=1)
+            await c.call("Page.navigate", url=url)  # (an address with & in it: opened as a new tab's, it would be cut there)
+            await c.wait(f"document.querySelector({selector!r}) && document.readyState === 'complete'", 20)
+            await own(c).wait(btn, 20)
+            await c.js(f"""(() => {{ const e = document.querySelector({selector!r}), r = e.getBoundingClientRect();
+                e.dispatchEvent(new MouseEvent('mouseover', {{ bubbles: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }})); }})()""")
+            await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+            await own(c).js(f"{btn}.click()")
+            return ws, c
+
+        async def settled(c):
+            label = ""
+            for _ in range(60):
+                label = await own(c).js(f"{btn}.textContent.trim() + ' | ' + {btn}.title")
+                if re.match(r"^(Saved|Didn't|Can't)", label):
+                    break
+                await asyncio.sleep(0.25)
+            return label
+
+        def on_disk(name):
+            p = os.path.join(folder, name)
+            if not os.path.isfile(p):
+                return b""
+            with open(p, "rb") as f:
+                return f.read()
+
+        ws, c = await film_button("https://www.pixiv.net/en/artworks/700", "canvas")
+        note, label = await saved("700_p0.webp"), await settled(c)
+        shown = []
+        if note:
+            with Image.open(os.path.join(folder, "700_p0.webp")) as im:
+                size, loop = im.size, im.info.get("loop")
+                for i in range(im.n_frames):
+                    im.seek(i)
+                    im.load()
+                    shown.append((im.convert("RGB").getpixel((320, 200)), im.info.get("duration")))
+        near = len(shown) == 3 and all(ms == want_ms and max(abs(a - b) for a, b in zip(px, color)) < 12 for (px, ms), (color, want_ms) in zip(shown, FRAMES))
+        check(note is not None and near and size == (640, 400) and loop == 0 and [note.get(k) for k in ("site", "post", "artist", "title", "tags")] == ["pixiv", "700", "Mika", "Waves", ["sea"]],
+              f"Pixiv animation: its frames are made one animated WebP, each frame for its own time, playing for ever, with its note ({shown})")
+        check(label.startswith("Saved ✓"), f"  the button says it's saved ({label!r})")
+        await ws.close()
+
+        ws, c = await film_button("https://x.com/inkling_jp/status/1712345678901234999", "#controls")
+        note = await saved("inkling_jp-1712345678901234999-20240406_101112-gif1.mp4")
+        check(note is not None and on_disk("inkling_jp-1712345678901234999-20240406_101112-gif1.mp4") == MP4 and [note.get(k) for k in ("site", "artist", "tags")] == ["x", "inkling_jp", ["sea"]],
+              f"X: a GIF (an MP4 there) is saved from under the player's controls, with the account and the hashtags ({note and note.get('artist')})")
+        await ws.close()
+
+        before = sorted(os.listdir(folder))
+        ws, c = await film_button("https://x.com/inkling_jp/status/1712345678901235000", "#controls")
+        label = await settled(c)
+        r = await pop.js("""chrome.tabs.query({}).then(async (ts) => { for (const t of ts) { const r = await chrome.runtime.sendMessage({ type: 'galleryPage', tabId: t.id });
+            if (r && r.known && r.error) return r; } return null; })""")
+        check(label.startswith("Can't save |") and "in pieces" in label and sorted(os.listdir(folder)) == before and r and r.get("items") == [] and "in pieces" in r.get("error", ""),
+              f"  an X video has no file to save: the button and Save from this page say so, and nothing is saved ({label!r}; {r})")
+        await ws.close()
+
+        ws, c = await film_button("https://danbooru.donmai.us/posts/780", "video")
+        name = "__drawn_by_ren_ito__44444444444444444444444444444444.webm"
+        note = await saved(name)
+        check(note is not None and on_disk(name) == WEBM and note.get("artist") == "ren ito" and note.get("tags") == ["original", "animated", "sea"],
+              f"Danbooru: an animation kept as a zip is saved as the video Danbooru made of it, with its artist and tags ({note and note.get('src')})")
+        await ws.close()
+        ws, c = await film_button("https://gelbooru.com/index.php?page=post&s=view&id=56", "video")
+        name = "__drawn_by_ren_ito__5555555555555555555555555555eeee.mp4"
+        note = await saved(name)
+        check(note is not None and on_disk(name) == MP4 and note.get("artist") == "ren ito", f"Gelbooru: a video post's video, with its artist ({note and note.get('src')})")
+        await ws.close()
+
         # ---- CivitAI: the picture itself, from the panel on an image's page. ComfyUI isn't running here, which is when the
         #      Gallery's way matters most; the file as it was uploaded is saved, named by what it is, with its note
         civ = lambda n: os.path.join(folder, n)  # noqa: E731
@@ -539,6 +670,10 @@ async def run(check, downloads):
         note, told, same = await told_after(x, "2004", "civitai_2004.webp")
         check(note is not None and same and "this kind of file can't be given it" in told, f"  a kind of file nothing is written into is saved as it is, and the panel says its data isn't in it ({told!r})")
         await ws.close()
+        ws, x = await from_panel("2006")
+        note, told, same = await told_after(x, "2006", "civitai_2006.mp4")
+        check(note is not None and same and note.get("artist") == "lantern_maker" and "the video as it was uploaded" in told, f"  a video is saved as it was uploaded, named as one, and the panel says its data isn't written into it ({told!r})")
+        await ws.close()
         ws, x = await from_panel("2003")
         note, told, same = await told_after(x, "2003", "civitai_2003.jpg")
         check(note is not None and same and [note.get(k) for k in ("site", "post", "page", "artist")] == ["civitai", "2003", "https://civitai.com/images/2003", None]
@@ -593,7 +728,7 @@ async def run(check, downloads):
         await pws.close()
     finally:
         edge.terminate()
-        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*ml_ext_edge_*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*" + os.path.basename(profile) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)
         time.sleep(1)
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -617,7 +752,7 @@ async def main():
     r = web.AppRunner(app)
     await r.setup()
     try:
-        await web.TCPSite(r, "127.0.0.1", 443, ssl_context=ctx).start()
+        await web.TCPSite(r, SITES_AT, 443, ssl_context=ctx).start()
         await run(check, downloads)
     finally:
         await r.cleanup()

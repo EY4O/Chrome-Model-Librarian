@@ -38,7 +38,7 @@ from aiohttp import web
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import OPEN, Own, R, key, open_panel, own_world, worker  # noqa: E402
+from e2e_util import OPEN, SITES_AT, Own, R, key, open_panel, own_world, worker  # noqa: E402
 
 CALLS = []
 CIVARCHIVE = {"off": True}
@@ -158,7 +158,7 @@ async def run(check):
     profile = tempfile.mkdtemp(prefix="ml_ext_edge_")
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
-                             "--host-resolver-rules=MAP civitai.com 127.0.0.1, MAP huggingface.co 127.0.0.1, MAP civarchive.com 127.0.0.1",
+                             f"--host-resolver-rules=MAP civitai.com {SITES_AT}, MAP huggingface.co {SITES_AT}, MAP civarchive.com {SITES_AT}",
                              "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
     try:
         sw = await worker()
@@ -516,7 +516,7 @@ async def run(check):
         await pws.close()
     finally:
         edge.terminate()
-        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*ml_ext_edge_*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*" + os.path.basename(profile) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)
         time.sleep(1)
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -540,10 +540,10 @@ async def main():
     ml_app.router.add_route("*", "/{tail:.*}", ml)
     runners = []
     try:
-        for app, port, sslctx in ((site_app, 443, ctx), (ml_app, M.ML_PORT, None)):
+        for app, at, port, sslctx in ((site_app, SITES_AT, 443, ctx), (ml_app, "127.0.0.1", M.ML_PORT, None)):
             r = web.AppRunner(app)
             await r.setup()
-            await web.TCPSite(r, "127.0.0.1", port, ssl_context=sslctx).start()
+            await web.TCPSite(r, at, port, ssl_context=sslctx).start()
             runners.append(r)
         await run(check)
     finally:

@@ -144,13 +144,15 @@
     file: "It's in the Gallery's New downloads, with the generation data the file came with.",
     written: "It's in the Gallery's New downloads. The file had no generation data: CivitAI's was written into it.",
     unwritten: "It's in the Gallery's New downloads, without generation data: CivitAI lists some, but this kind of file can't be given it.",
+    video: "It's in the Gallery's New downloads: the video as it was uploaded. CivitAI's generation data can't be written into a video, so the Gallery has only what the file itself carries.",
     none: "It's in the Gallery's New downloads. Neither the file nor CivitAI has generation data for it.",
   };
   const imageNow = () => { const u = s.imageUrl || (s.page && s.page.url) || ""; return /\/images\/\d+$/.test(u) ? u : null; };  // (not a post's list of images)
   function shownPicture() {  // the image's page's own picture, for an image CivitAI's API doesn't show: the biggest of CivitAI's there
-    const pics = [...document.images].filter((i) => /^https:\/\/image\.civitai\.com\//.test(i.currentSrc || i.src))
-      .sort((a, b) => b.naturalWidth * b.naturalHeight - a.naturalWidth * a.naturalHeight);
-    return pics.length ? pics[0].currentSrc || pics[0].src : null;
+    const pics = [...[...document.images].map((i) => ({ src: i.currentSrc || i.src, area: i.naturalWidth * i.naturalHeight })),
+      ...[...document.querySelectorAll("video")].map((v) => ({ src: v.currentSrc || v.src || v.querySelector("source[src]")?.src || "", area: v.clientWidth * v.clientHeight }))]
+      .filter((p) => /^https:\/\/image\.civitai\.com\//.test(p.src)).sort((a, b) => b.area - a.area);
+    return pics.length ? pics[0].src : null;
   }
   async function savePicture(url) {
     const set = (v) => { s.pictures[url] = v; render(); };

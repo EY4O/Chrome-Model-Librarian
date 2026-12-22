@@ -32,7 +32,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import R, ROOTS, open_panel, own, worker  # noqa: E402
+from e2e_util import R, ROOTS, SITES_AT, open_panel, own, worker  # noqa: E402
 
 HOSTS = ["danbooru.donmai.us", "cdn.donmai.us", "gelbooru.com", "img3.gelbooru.com", "civitai.com"]
 LORA_MODEL = {"id": 5001, "name": "Aurelia (Lighthouse Tales)", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -133,7 +133,7 @@ async def run(check, downloads):
     os.makedirs(os.path.join(profile, "Default"))
     with open(os.path.join(profile, "Default", "Preferences"), "w") as f:
         json.dump({"download": {"default_directory": downloads, "prompt_for_download": False}, "savefile": {"default_directory": downloads}}, f)
-    rules = ", ".join(f"MAP {h} 127.0.0.1" for h in HOSTS)
+    rules = ", ".join(f"MAP {h} {SITES_AT}" for h in HOSTS)
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
                              f"--host-resolver-rules={rules}", "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
@@ -324,7 +324,7 @@ async def run(check, downloads):
         await pws.close()
     finally:
         edge.terminate()
-        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*ml_ext_edge_*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*" + os.path.basename(profile) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)
         time.sleep(1)
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -348,11 +348,11 @@ async def main():
     ml_app.router.add_route("*", "/{tail:.*}", ml)
     runners = []
     try:
-        for app, port, sslctx in ((site_app, 443, ctx), (ml_app, M.ML_PORT, None)):
+        for app, at, port, sslctx in ((site_app, SITES_AT, 443, ctx), (ml_app, "127.0.0.1", M.ML_PORT, None)):
             r = web.AppRunner(app)
             await r.setup()
             runners.append(r)
-            await web.TCPSite(r, "127.0.0.1", port, ssl_context=sslctx).start()
+            await web.TCPSite(r, at, port, ssl_context=sslctx).start()
         await run(check, downloads)
     finally:
         for r in runners:

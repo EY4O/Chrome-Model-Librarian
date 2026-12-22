@@ -7,6 +7,15 @@ import urllib.request
 
 import make_media as M
 
+# The suites run side by side (tools/check.py), each in a lane of its own: the staged sites on an address of this PC's
+# own (127.0.0.1, .2, .3: all of them loopback, so each has a port 443), a DevTools port, and a port for Model
+# Librarian. Run by itself, a suite is in lane 0.
+LANE = int(os.environ.get("ML_LANE") or 0)
+SITES_AT = f"127.0.0.{1 + LANE}"
+M.CDP_PORT += LANE
+M.ML_PORT += LANE
+M.ML = f"http://127.0.0.1:{M.ML_PORT}"
+
 
 async def worker(tries=80):
     """The extension's own service worker, once it's up. Found by its name: a browser's built-in extensions may have a
