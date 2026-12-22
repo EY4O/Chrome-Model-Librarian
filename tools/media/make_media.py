@@ -7,6 +7,7 @@ certificate), serving neutral sample pages and API answers; a fake Model Librari
 127.0.0.1:8211. The extension runs unchanged against both.
 
   python tools/media/make_media.py [--out docs/images]
+  python tools/media/make_media.py --video --out <dir>   (only the model-page walkthrough, as panel-walkthrough.mp4; needs ffmpeg)
 
 Needs: Microsoft Edge, Python with aiohttp, websockets and Pillow (ComfyUI's environment has them),
 openssl on PATH (Git for Windows has it), and port 443 free on 127.0.0.1.
@@ -158,6 +159,13 @@ async def sites(request: web.Request):
 
 # ---------------------------------------------------------------- the sample Model Librarian
 JOB_STARTED = time.time()
+JOBS: dict[str, tuple[float, int, float]] = {}  # started by the walkthrough: id -> (start, total bytes, seconds it takes)
+
+
+def job_state(jid: str) -> dict:
+    start, total, secs = JOBS[jid]
+    k = min(1.0, (time.time() - start) / secs)
+    return {"id": jid, "status": "done" if k >= 1 else "downloading", "done": int(total * k), "total": total, "speed": int(total / secs)}
 
 
 async def ml(request: web.Request):
@@ -180,10 +188,16 @@ async def ml(request: web.Request):
     if p == "/sm-fetcher/ext/download-url":
         return web.json_response({"status": "planned", "file": "sample_te_fp8.safetensors", "size": int(4.89 * GB), "sha256": "ab" * 32,
                                   "folder": body.get("folder"), "rel": "sample_te_fp8.safetensors"})
+    if p == "/sm-fetcher/ext/jobs" and any(i in JOBS for i in request.query.get("ids", "").split(",")):
+        return web.json_response({"jobs": [job_state(i) for i in request.query["ids"].split(",") if i in JOBS]})
     if p == "/sm-fetcher/ext/jobs":
         done = min(0.62, 0.55 + (time.time() - JOB_STARTED) / 600)
         return web.json_response({"jobs": [{"id": "job-1", "status": "downloading", "done": int(7.4 * GB * done), "total": int(7.4 * GB), "speed": 48 * MB,
                                             "dest": "D:\\ComfyUI\\models\\diffusion_models\\Krea 2\\aurora_v3_int4.safetensors"}]})
+    if VIDEO and p in ("/sm-fetcher/ext/download", "/sm-fetcher/ext/companion-download"):
+        jid = f"job-v{len(JOBS) + 1}"
+        JOBS[jid] = (time.time(), int(6.9 * GB), 6.5) if p.endswith("/download") else (time.time(), int(242 * MB), 3.0)
+        return web.json_response({"status": "started", "job": {"id": jid, "status": "downloading", "done": 0, "total": JOBS[jid][1]}})
     if p in ("/sm-fetcher/ext/download", "/sm-fetcher/download", "/sm-fetcher/ext/companion-download"):
         return web.json_response({"status": "started", "job": {"id": "job-x", "status": "queued", "done": 0, "total": 0}})
     if p == "/prompto/status":
@@ -192,9 +206,32 @@ async def ml(request: web.Request):
 
 
 # ---------------------------------------------------------------- the browser
+def ext_name():
+    """The extension's name, as its manifest gives it: what its service worker and its world in a page are known by."""
+    with open(os.path.join(EXT, "manifest.json"), encoding="utf-8") as f:
+        return json.load(f)["name"]
+
+
 class CDP:
     def __init__(self, ws):
         self.ws, self.n = ws, 0
+        self.world = None  # the extension's own world in this page, found when a look into the panel first needs it
+
+    async def own_world(self):
+        """The id of the extension's own world in the page (where its content scripts run), or None while its
+        script isn't there yet."""
+        name = ext_name()
+        await self.call("Runtime.disable")  # (it only says which worlds there are as it's turned on)
+        self.n += 1
+        my, found = self.n, None
+        await self.ws.send(json.dumps({"id": my, "method": "Runtime.enable", "params": {}}))
+        while True:
+            m = json.loads(await self.ws.recv())
+            ctx = m.get("params", {}).get("context", {}) if m.get("method") == "Runtime.executionContextCreated" else {}
+            if ctx.get("auxData", {}).get("type") == "isolated" and ctx.get("name") == name:
+                found = ctx["id"]
+            if m.get("id") == my:
+                return found
 
     async def call(self, method, **params):
         self.n += 1
@@ -208,7 +245,21 @@ class CDP:
                 return m.get("result", {})
 
     async def js(self, expr):
-        r = await self.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
+        if OPEN not in expr:
+            r = await self.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
+        else:  # a look into the panel (R): run as the extension's own script in the page, which may open its shadow root
+            for _ in range(40):
+                try:
+                    if self.world is None:
+                        self.world = await self.own_world()
+                    if self.world is not None:
+                        r = await self.call("Runtime.evaluate", contextId=self.world, expression=expr, awaitPromise=True, returnByValue=True)
+                        break
+                except RuntimeError:  # (the page was loaded again: its worlds are new ones)
+                    self.world = None
+                await asyncio.sleep(0.25)
+            else:
+                raise RuntimeError("the extension's script isn't in this page")
         if r.get("exceptionDetails"):
             raise RuntimeError(str(r["exceptionDetails"])[:300])
         return r["result"].get("value")
@@ -231,6 +282,29 @@ def cdp_json(path, method="GET"):
         return json.loads(r.read())
 
 
+async def own_worker(tries=80):
+    """The extension's own service worker, once it's up. Found by its name: a browser's built-in extensions may have a
+    background.js of their own (Edge 159 has one), and theirs isn't the one to talk to."""
+    name = ext_name()
+    for _ in range(tries):
+        try:
+            found = [t for t in cdp_json("/json/list") if t["type"] == "service_worker" and t["url"].endswith("/background.js")]
+        except OSError:
+            found = []
+        for t in found:
+            try:
+                ws = await websockets.connect(t["webSocketDebuggerUrl"], max_size=None)
+                try:
+                    if await CDP(ws).js("chrome.runtime.getManifest().name") == name:
+                        return t
+                finally:
+                    await ws.close()
+            except Exception:  # (not ready yet, or gone: asked again)
+                pass
+        await asyncio.sleep(0.25)
+    raise RuntimeError("the extension's service worker didn't start")
+
+
 async def tab(url, width=1280, height=900, scale=2):
     t = cdp_json(f"/json/new?{url}", method="PUT")
     ws = await websockets.connect(t["webSocketDebuggerUrl"], max_size=None)
@@ -241,7 +315,12 @@ async def tab(url, width=1280, height=900, scale=2):
     return ws, c
 
 
-R = "document.getElementById('model-librarian-ext').shadowRoot"
+# The panel sits in a closed shadow root (0.10.5+), out of reach of the page's own scripts: `.shadowRoot` is null there.
+# Only a script of the extension may open it, so an expression that names OPEN is run in the extension's own world in
+# the page (CDP.js sees to that), where the page's elements are the same ones.
+OPEN = "chrome.dom.openOrClosedShadowRoot"
+R = f"(() => {{ const h = document.getElementById('model-librarian-ext'); return h ? {OPEN}(h) : null; }})()"
+VIDEO = False  # --video: the walkthrough only, with downloads that progress
 
 
 async def shot(c, path, rect=None, pad=14):
@@ -264,6 +343,77 @@ async def open_panel(c, ready):
     await asyncio.sleep(0.6)
 
 
+# ---------------------------------------------------------------- the walkthrough video
+CURSOR = """(() => { const c = document.createElement('div'); c.id = 'demo-cursor';
+  c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24"><path d="M3 2l7 19 2.6-7.4L20 11z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+  Object.assign(c.style, { position: 'fixed', left: '760px', top: '520px', zIndex: 2147483647, pointerEvents: 'none', transformOrigin: '3px 2px',
+    transition: 'left 600ms cubic-bezier(0.23, 1, 0.32, 1), top 600ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms ease',
+    filter: 'drop-shadow(0 2px 3px rgba(0,0,0,.6))' });
+  document.documentElement.appendChild(c); return true; })()"""
+
+
+class Recorder:
+    """Viewport frames with how long each stays up, written out as H.264 through ffmpeg's concat demuxer."""
+    def __init__(self, c):
+        self.c, self.frames = c, []
+
+    async def frame(self):
+        t = time.time()
+        r = await self.c.call("Page.captureScreenshot", format="png")
+        if self.frames:
+            self.frames[-1][1] = t - self.frames[-1][2]
+        self.frames.append([base64.b64decode(r["data"]), 0.0, t])
+
+    async def run(self, secs, until=None):
+        # frames as fast as the browser gives them, for `secs` or until `until` holds
+        t = time.time()
+        while time.time() - t < secs:
+            await self.frame()
+            if until and await self.c.js(f"!!({until})"):
+                return
+
+    async def point(self, el, click=False):
+        await self.c.js(f"(() => {{ const r = ({el}).getBoundingClientRect(), c = document.getElementById('demo-cursor');"
+                        f" c.style.left = (r.x + r.width / 2 - 3) + 'px'; c.style.top = (r.y + r.height / 2 - 2) + 'px'; return true; }})()")
+        await self.run(0.9)
+        if click:
+            await self.c.js("document.getElementById('demo-cursor').style.transform = 'scale(0.85)'; true")
+            await self.run(0.15)
+            await self.c.js(f"document.getElementById('demo-cursor').style.transform = ''; ({el}).click(); true")
+
+    def save(self, path, hold=2.0):
+        self.frames[-1][1] = hold
+        tmp = tempfile.mkdtemp(prefix="ml_ext_mp4_")
+        lines = []
+        for i, (png, secs, _) in enumerate(self.frames):
+            f = os.path.join(tmp, f"{i:04d}.png")
+            open(f, "wb").write(png)
+            lines += [f"file '{f.replace(os.sep, '/')}'", f"duration {max(0.04, secs):.3f}"]
+        lines.append(lines[-2])  # the concat demuxer drops the last duration unless the last file repeats
+        listing = os.path.join(tmp, "frames.txt")
+        open(listing, "w").write("\n".join(lines) + "\n")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-fps_mode", "vfr",
+                        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "slow", "-movflags", "+faststart", path], check=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        print("  wrote", path, f"({len(self.frames)} frames)")
+
+
+async def walkthrough(c, out):
+    # a model page: open the panel, read the pick for this PC, download it and the VAE it also needs
+    await c.wait(f"{R}?.querySelector('.pill')", 30)
+    await asyncio.sleep(0.8)
+    await c.js(CURSOR)
+    r = Recorder(c)
+    await r.run(1.4)
+    await r.point(f"{R}.querySelector('.pill')", click=True)
+    await r.run(8, f"{R}.querySelector('.rec') && {R}.querySelector('.needs .row button.dl')")
+    await r.run(2.8)
+    await r.point(f"{R}.querySelector('.file.best button.dl')", click=True)
+    await r.run(25, f"{R}.querySelector('.file.best .state.ok') && {R}.querySelectorAll('.needs .state.ok').length >= 2")
+    await r.frame()
+    r.save(os.path.join(out, "panel-walkthrough.mp4"), hold=2.6)
+
+
 async def capture(out: str):
     profile = tempfile.mkdtemp(prefix="ml_ext_edge_")
     edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={CDP_PORT}", f"--user-data-dir={profile}",
@@ -271,19 +421,17 @@ async def capture(out: str):
                              "--host-resolver-rules=MAP civitai.com 127.0.0.1, MAP huggingface.co 127.0.0.1",
                              "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
     try:
-        sw = None
-        for _ in range(80):
-            try:
-                sw = next((t for t in cdp_json("/json/list") if t["type"] == "service_worker" and t["url"].endswith("/background.js")), None)
-            except OSError:
-                pass
-            if sw:
-                break
-            await asyncio.sleep(0.25)
+        sw = await own_worker()
         ext_id = sw["url"].split("/")[2]
         mws, m = await tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
         await m.wait("document.readyState === 'complete'", 10)
         await m.js(f"chrome.runtime.sendMessage({{ type: 'settings', base: '{ML}' }})")
+
+        if VIDEO:
+            ws, c = await tab("https://civitai.com/models/3001/aurora-diffusion?modelVersionId=30011")
+            await walkthrough(c, out)
+            await ws.close()
+            return
 
         # the model page: best file for the GPU, what it also needs
         ws, c = await tab("https://civitai.com/models/3001/aurora-diffusion?modelVersionId=30011")
@@ -381,5 +529,7 @@ async def main(out: str):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=os.path.join(EXT, "docs", "images"))
+    ap.add_argument("--video", action="store_true", help="record only the model-page walkthrough (MP4)")
     a = ap.parse_args()
+    VIDEO = a.video
     asyncio.run(main(a.out))
