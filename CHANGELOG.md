@@ -2,6 +2,9 @@
 
 What each version of the extension added, fixed and changed. The rest of the suite is on [the website's changelog](https://librarian.eternalpose.io/changelog.html).
 
+- **0.16** — Sent when ComfyUI is back
+  - Characters and recipes saved while ComfyUI is closed are sent to Model Librarian once it answers, and you're told what was sent
+  - Sleeps while there's nothing to do
 - **0.15** — Open in ComfyUI
   - Opens a CivitAI image's recipe in ComfyUI, in Model Librarian's Recipes tab
 - **0.14** — Picture sites, one by one

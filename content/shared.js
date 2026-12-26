@@ -24,6 +24,13 @@ globalThis.MLShared = (() => {
     while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
     return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
   };
+  // Is ComfyUI still there? Asked as the page opens or comes to the front, when its panel opens (the script asks
+  // that itself), and every half minute while that is open: the service worker looks for it by itself only while something waits.
+  const looking = (open, look) => {
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) look(); });
+    setInterval(() => { if (open() && !document.hidden) look(); }, 30000);
+    if (!document.hidden) look();
+  };
   // is version a the same as b or newer ("1.29.0")? (as lib/comfy.js: newer)
   const atLeast = (a, b) => {
     const [x, y] = [a, b].map((v) => String(v || "0").split(".").map(Number));
@@ -209,6 +216,6 @@ globalThis.MLShared = (() => {
     return `${t}_by_${String(artist).toLowerCase()}_d${Number(id).toString(36)}${ext}`;
   }
 
-  return { h, fmtSize, ML_PAGE, atLeast, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
+  return { h, fmtSize, ML_PAGE, looking, atLeast, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
     hfModelFiles, hfNext, SITES, siteOf, booruName, tweetName, deviationName };
 })();

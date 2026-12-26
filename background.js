@@ -1,7 +1,7 @@
 // Service worker: keeps the download queue, finds ComfyUI, hands downloads to Model Librarian
 // and follows their progress. Clicks are stored first, so nothing is lost while ComfyUI is closed:
-// the queue is sent when ComfyUI is reachable (checked every 30 s, when a ComfyUI tab opens,
-// and right after each click).
+// the queue is sent when ComfyUI is reachable (checked every 30 s while something waits, when a ComfyUI tab opens,
+// when a panel or the popup opens, and right after each click). With nothing waiting, this worker sleeps.
 import * as comfy from "./lib/comfy.js";
 import * as Q from "./lib/queue.js";
 import { fetchImage, fetchModel, normalizeModel } from "./lib/civitai.js";
@@ -10,6 +10,7 @@ import { FOLDER, NOTE, civitaiImage, civitaiItem, civitaiPicture, fileNameFor, f
 import { EXT, MIME, parametersText } from "./lib/embed.js";
 import { POSTS, SITES, grantedOf, originsOf, scriptChanges, scriptsOf, siteAt } from "./lib/sites.js";
 import * as B from "./lib/booru.js";
+import { WAITING_MOST, listed, nextLook, tryAgain } from "./lib/waiting.js";
 import { askTable, collectItems, httpsOnly, laterEntry, queueable, shaList } from "./lib/asks.js";
 
 const RULE_ID = 1;
@@ -72,9 +73,24 @@ function withQueue(fn) {
     if (out && out.queue) {
       await chrome.storage.local.set({ queue: out.queue });
       updateBadge(out.queue);
+      setAlarm();
     }
     return out;
   });
+}
+
+// This worker wakes up by itself only while something waits for it (lib/waiting.js: nextLook). Set again whenever that
+// changes; one that's right already is left alone, as setting it again would start its time over.
+let alarmed = Promise.resolve();
+function setAlarm() {
+  alarmed = alarmed.then(async () => {
+    const { queue, collect, waiting } = await chrome.storage.local.get({ queue: [], collect: null, waiting: [] });
+    const want = nextLook(queue, collect, waiting), now = await chrome.alarms.get("pump");
+    if (!want) { if (now) await chrome.alarms.clear("pump"); return; }
+    if (now && (want.when ? !now.periodInMinutes && Math.abs(now.scheduledTime - want.when) < 60000 : now.periodInMinutes === want.periodInMinutes)) return;
+    await chrome.alarms.create("pump", want);
+  }).catch(() => {});
+  return alarmed;
 }
 
 function updateBadge(queue) {
@@ -135,7 +151,7 @@ function pump() {
 const withCollect = (fn) => locked(async () => {
   const { collect } = await chrome.storage.local.get({ collect: null });
   const next = fn(collect);
-  if (next !== collect) await chrome.storage.local.set({ collect: next });
+  if (next !== collect) { await chrome.storage.local.set({ collect: next }); setAlarm(); }
   return next;
 });
 let collecting = false;
@@ -170,16 +186,53 @@ async function onlyTheName(base, r) {
   return !!(a && a.hashes) && (a.hashes[sha] || {}).status !== "have";
 }
 
+// Has ComfyUI been looked for in the last half minute? (Remembered past this worker's sleep, not past the browser's.)
+const LOOKED_LATELY = 30 * 1000;
+async function lookedLately() {
+  const { looked } = await chrome.storage.session.get({ looked: 0 });
+  return Math.abs(Date.now() - looked) < LOOKED_LATELY;
+}
+// Looks for ComfyUI, and keeps what it found as `conn`. By itself, not as part of a pass: a pass may be sending a long
+// list, and a panel can't wait for that.
+let looking = null;
+function look() {
+  looking = looking || (async () => {
+    await setupRules();
+    const { settings } = await load();
+    const conn = await comfy.detect(settings.base);
+    await chrome.storage.session.set({ looked: Date.now() });
+    const { conn: prev, met } = await chrome.storage.local.get({ conn: {}, met: false });
+    if (conn.ok && !met) await chrome.storage.local.set({ met: true });  // (Model Librarian has answered once: the popup needn't introduce it)
+    const { checked, ...prevSame } = prev || {};
+    if (JSON.stringify(prevSame) !== JSON.stringify(conn)) await chrome.storage.local.set({ conn: { ...conn, checked: Date.now() } });
+    return { conn, back: conn.ok && !(prev && prev.ok) };
+  })().finally(() => { looking = null; });
+  return looking;
+}
+async function lookNow() {
+  const { conn, back } = await look();
+  if (back) pump().catch(() => {});  // (it's back: what waits is sent)
+  return conn;
+}
+// What is known of ComfyUI, looked at again when that is old. One that was there is waited for (it may be gone); one that
+// wasn't isn't (unless wait): should it be there now, `conn` changes, and the panels see that.
+async function fresh(wait = false) {
+  const { conn } = await load();
+  if (await lookedLately()) return conn;
+  const now = lookNow();
+  if (conn.ok || wait) return now;
+  now.catch(() => {});
+  return conn;
+}
+
 async function pumpOnce() {
   await setupRules();
   chrome.storage.local.get({ collect: null }).then(({ collect }) => { if (Q.collectBusy(collect) || (collect && (collect.next || []).length)) runCollect(); });
   await withQueue((q) => ({ queue: Q.prune(Q.wake(q)) })); // paid / early access ones whose day has come; old finished ones go
-  const { settings, queue } = await load();
-  const conn = await comfy.detect(settings.base);
-  const { conn: prev, met } = await chrome.storage.local.get({ conn: {}, met: false });
-  if (conn.ok && !met) await chrome.storage.local.set({ met: true });  // (Model Librarian has answered once: the popup needn't introduce it)
-  const { checked, ...prevSame } = prev || {};
-  if (JSON.stringify(prevSame) !== JSON.stringify(conn)) await chrome.storage.local.set({ conn: { ...conn, checked: Date.now() } });
+  await Promise.resolve(looking).catch(() => {});  // (one under way may have begun before the address was changed)
+  const { conn } = await look();
+  const { queue } = await load();
+  deliver(conn).catch((e) => console.warn("Model Librarian: couldn't send what waited", e));  // (not waited for: a recipe takes a while to read)
   if (!conn.ok) return;
   for (const item of Q.pending(queue)) {
     let res;
@@ -226,7 +279,7 @@ async function pumpOnce() {
       await withQueue(async (q) => { const next = Q.markUnreachable(q, b, Date.now()); await notifyChanges(q, next); return { queue: next }; });
     }
   }
-  // while something is downloading, follow it closely (the 30 s alarm is the fallback)
+  // while something is downloading, follow it closely (the alarm is the fallback)
   const { queue: after } = await chrome.storage.local.get({ queue: [] });
   clearTimeout(again);
   if (Q.active(after).length || Q.pending(after).length) again = setTimeout(pump, 2000);
@@ -249,9 +302,8 @@ async function fetchModelAny(host, modelId) {
   }
 }
 
-async function modelInfo(page) {
-  const model = await fetchModelAny(page.host, page.modelId);
-  const { conn } = await load();
+async function modelInfo(page, wait = false) {
+  const [model, conn] = await Promise.all([fetchModelAny(page.host, page.modelId), fresh(wait)]);
   let owned = {};
   if (conn.ok) {
     try {
@@ -299,7 +351,7 @@ async function companions(baseModel, fileName) {
 async function withComfy(fn) {
   await setupRules();
   let { conn } = await load();
-  if (!conn.ok) { await pump(); ({ conn } = await load()); }
+  if (!conn.ok || !(await lookedLately())) conn = await lookNow();
   if (!conn.ok) return { error: conn.error || "ComfyUI isn't running", offline: true };  // (offline: not a failure of the thing asked)
   try { return await fn(conn.base); } catch (e) { return { error: e.message, status: e.status }; }
 }
@@ -319,7 +371,7 @@ async function badges(ids) {
 // The file to get for a model when there's no time to choose (a collection, an update, a right-click): the
 // best for this PC, else the newest version's primary file. versionId: that version (an update, a version link).
 async function bestFile(host, modelId, versionId = null) {
-  const info = await modelInfo({ host, modelId });
+  const info = await modelInfo({ host, modelId }, true);  // (queued as it's found: which file is best has to be known now)
   const m = info.model;
   if (!m.downloadable) return { skip: `${m.type || "This"} isn't a model ComfyUI loads`, name: m.name };
   const asked = versionId ? m.versions.find((x) => x.id === Number(versionId)) : null;
@@ -667,15 +719,17 @@ async function smallPicture(src) {
 
 async function leaveForGallery(character, picture) {
   await hush(true);
+  let note = null;
   try {
     const json = JSON.stringify(B.charFile(character, picture));
     const id = await chrome.downloads.download({ url: `data:application/json;charset=utf-8,${encodeURIComponent(json)}`,
       filename: `${FOLDER}/${B.charFileName(character.tag)}`, conflictAction: "uniquify", saveAs: false });
-    await downloaded(id);
-    chrome.downloads.erase({ id }).catch(() => {});  // (out of Chrome's list: it's the Gallery's now)
+    note = await downloaded(id);
   } finally {
     await hush(false);
   }
+  const { charsKnown } = await chrome.storage.local.get({ charsKnown: [] });
+  await keepWaiting({ kind: "character", name: character.name, before: charsKnown.filter((k) => B.hasTag(k, character.tag)).map((k) => k.id) }, note, { character, picture });
   const outfits = character.outfit.tags.length ? [character.outfit.name] : [];
   await locked(async () => {
     const { charsLeft } = await chrome.storage.local.get({ charsLeft: [] });
@@ -687,18 +741,162 @@ async function leaveForGallery(character, picture) {
 async function recipeForGallery(msg) {
   const note = recipeNote(msg.url, msg.page);
   if (!note) return { error: "Only a CivitAI image can be left for the Gallery" };
+  let file = null;  // (the note's download)
   await hush(true);
   try {
     const id = await chrome.downloads.download({ url: `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(note))}`,
       filename: `${FOLDER}/${recipeFileName(note.url)}`, conflictAction: "uniquify", saveAs: false });
-    await downloaded(id);
-    chrome.downloads.erase({ id }).catch(() => {});  // (out of Chrome's list: it's the Gallery's now)
+    file = await downloaded(id);
   } catch (e) {
     return { error: `Couldn't leave it for the Gallery: ${e.message}` };
   } finally {
     await hush(false);
   }
+  await keepWaiting({ kind: "recipe", name: `CivitAI image ${note.url.split("/").pop()}` }, file, { url: note.url, page: note.page });
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- what waited for ComfyUI, sent when it's back
+// A character or a recipe left for the Gallery is also kept here (what it is in `waiting`, the thing itself under a key of
+// its own) and sent to Model Librarian once that answers. Its note's file says which of the two has it: gone means the
+// Gallery took it (or you deleted it), and nothing is sent; there, it's removed first and sent then. After an answer that
+// never came, Model Librarian's own list says whether it was saved after all. So each arrives once.
+const bodyKey = (key) => `waits-${key}`;
+const withWaiting = (fn, more = {}) => locked(async () => {
+  const { waiting } = await chrome.storage.local.get({ waiting: [] });
+  const next = fn(waiting);
+  if (next !== waiting) { await chrome.storage.local.set({ waiting: next, ...more }); setAlarm(); }
+  return next;
+});
+const patchWaiting = (w, patch) => { Object.assign(w, patch); return withWaiting((all) => all.map((x) => (x.key === w.key ? { ...x, ...patch } : x))); };
+
+// note: the finished download of its file, as Chrome tells of it
+async function keepWaiting(what, note, body) {
+  const w = { ...what, file: note.id, path: note.filename, key: crypto.randomUUID(), at: Date.now() };
+  const kept = await withWaiting((all) => (all.length >= WAITING_MOST ? all : [...all, w]), { [bodyKey(w.key)]: body }).then((all) => all.some((x) => x.key === w.key), () => false);
+  if (!kept) await forgetNote(w);  // (no room: the Gallery's only, as its file is there)
+}
+
+async function letGo(w) {
+  await chrome.storage.local.remove(bodyKey(w.key));  // (first: one stopped here is an entry with nothing in it, let go the next time)
+  await withWaiting((all) => all.filter((x) => x.key !== w.key));
+  await forgetNote(w);
+}
+
+// A note's download in Chrome's list, or null: once that list is cleared Chrome gives its numbers out again, so the same
+// number may be a file of yours by now. Only one that this extension saved, under the very name of the note, is the note.
+async function noteOf(w) {
+  const [d] = w.path ? await chrome.downloads.search({ id: w.file }) : [];
+  return d && d.byExtensionId === chrome.runtime.id && d.filename === w.path ? d : null;
+}
+const forgetNote = async (w) => { if (await noteOf(w)) await chrome.downloads.erase({ id: w.file }).catch(() => {}); };  // (out of Chrome's list; the file, if there, is the Gallery's)
+
+// Is the note's file still there? true, false, or null when Chrome's list no longer has it. Asking is what makes Chrome
+// look, but only so often (11 seconds apart as measured, now and then 14), and the answer after that has it:
+// chromeLooks(true) waits for one that's sure.
+async function chromeLooks(sure = false) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (sure) { await chrome.downloads.search({ limit: 1 }); await wait(15000); }
+  await chrome.downloads.search({ limit: 1 });
+  await wait(1000);
+}
+const noteThere = async (w) => { const d = await noteOf(w); return d ? d.exists : null; };
+
+// the Gallery's note goes, so that it's sent from here only
+async function removeNote(w) {
+  if (!(await noteThere(w))) return;
+  try {
+    await chrome.downloads.removeFile(w.file);
+  } catch (e) {
+    if (!/already deleted/i.test(e.message)) throw new Error("Its file in Downloads is in use");
+  }
+}
+async function claim(w, marks = {}) {  // (claimed is noted down first: one stopped in between is still sent from here)
+  await patchWaiting(w, { claimed: true, ...marks });
+  try { await removeNote(w); } catch (e) { await patchWaiting(w, { claimed: false }); throw e; }
+}
+
+// -> true: sent; false: it was there already. A character added to one with its tag, or to the one picked, adds its outfit
+// once however often it's sent; one asked for as a new one would be made twice.
+async function sendCharacter(base, w, body, there, all) {
+  const { character, picture } = body;
+  const marks = {};
+  if (character.mode === "new") {
+    const ids = ((await comfy.api(base, "/ext/characters")).characters || []).filter((c) => B.hasTag(c, character.tag)).map((c) => c.id);
+    const since = ids.some((id) => !(w.before || []).includes(id));  // (one with its tag that wasn't there, and that this extension didn't make)
+    if (since && w.claimed) return true;  // (sent before, and the answer never came)
+    if (since && there) { await chromeLooks(true); there = await noteThere(w); }  // (the Gallery may have filed it since this pass began)
+    if (since && !there) return false;
+    if (!w.claimed) marks.before = ids;
+  }
+  await claim(w, marks);
+  const r = await comfy.api(base, "/ext/characters", { method: "POST", body: { character, picture }, timeout: 15000 });
+  const id = r && r.character && r.character.id;
+  if (id && r.created) {  // (the others that wait mustn't take this one for theirs)
+    const known = (x) => (x.kind === "character" && x.key !== w.key ? { ...x, before: [...(x.before || []), id] } : x);
+    for (const x of all) Object.assign(x, known(x));
+    await withWaiting((list) => list.map(known));
+  }
+  return true;
+}
+
+async function sendRecipe(base, w, body) {
+  const id = body.url.split("/").pop();
+  // is this image's recipe there since it was saved here: sent before without an answer, by the Gallery, or saved again since?
+  const saved = async () => ((await comfy.api(base, "/recipes", { timeout: 30000 })).recipes || [])
+    .some((r) => (civitaiImage(r.source_url) || "").split("/").pop() === id && Number(r.created) >= Math.floor(w.at / 1000));
+  const already = async () => { const was = !!w.claimed; await removeNote(w); return was; };
+  if (await saved()) return already();
+  const { recipe, thumb } = await comfy.api(base, "/recipe/analyze", { method: "POST", body: { url: body.url }, timeout: 60000 });
+  if (!recipe) throw Object.assign(new Error("Model Librarian found no recipe in it"), { status: 422 });
+  await chromeLooks();  // (reading it took a while: the Gallery may have it by now)
+  if (!w.claimed && (await noteThere(w)) === false) return false;
+  if (await saved()) return already();
+  await claim(w);
+  const source = { ...recipe.source, url: (recipe.source && recipe.source.url) || body.page };
+  await comfy.api(base, "/recipes", { method: "POST", body: { recipe: { ...recipe, source, created: Math.floor(Date.now() / 1000) }, thumb }, timeout: 30000 });
+  return true;
+}
+
+let delivering = false, deliverNext = null;
+async function deliver(conn) {
+  if (delivering) { deliverNext = conn; return; }
+  delivering = true;
+  const sent = [], refused = [];
+  try {
+    const { waiting } = await chrome.storage.local.get({ waiting: [] });
+    if (!waiting.length || (conn.ok && waiting.every((w) => (w.next || 0) > Date.now()))) return;
+    await chromeLooks(true);
+    for (const w of waiting) {
+      if (!w.claimed && (await noteThere(w)) === false) { await letGo(w); continue; }  // (the Gallery took it, or you deleted it)
+      if (!conn.ok || (w.next || 0) > Date.now() || (w.kind === "character" && !comfy.newer(conn.version, "1.24.0"))) continue;
+      const body = (await chrome.storage.local.get(bodyKey(w.key)))[bodyKey(w.key)];
+      if (!body) { await letGo(w); continue; }
+      try {
+        if (await (w.kind === "character" ? sendCharacter(conn.base, w, body, await noteThere(w), waiting) : sendRecipe(conn.base, w, body))) sent.push(w);
+        await letGo(w);
+      } catch (e) {
+        if (e.status === 0) break;  // ComfyUI went away again: they still wait
+        if (e.status === 422 && !w.claimed) { refused.push({ ...w, error: e.message }); await letGo(w); }  // (an image with no recipe in it)
+        else await patchWaiting(w, tryAgain(w, e.message));  // (never dropped once its note is gone: this is the only copy)
+      }
+    }
+  } finally {
+    delivering = false;
+    if (sent.length || refused.length) await saySent(sent, refused);
+    const then = deliverNext;
+    deliverNext = null;
+    if (then && then.ok && !conn.ok) deliver(then).catch(() => {});  // (ComfyUI came back while the notes were being looked at)
+  }
+}
+
+// what was sent is said once, in a notification, and in the popup for a day
+async function saySent(sent, refused) {
+  const text = [...(sent.length ? [`${listed(sent)}.`] : []), ...refused.map((w) => `Not ${w.name}: ${w.error}`)].join("\n");
+  await chrome.storage.local.set({ delivered: { at: Date.now(), text, sent: sent.length } });
+  const { settings } = await load();
+  if (settings.notify) chrome.notifications?.create(`ml-sent-${Date.now()}`, { type: "basic", iconUrl: "icons/icon128.png",
+    title: sent.length ? "Sent to Model Librarian" : "Model Librarian couldn't take it", message: text, priority: refused.length ? 1 : 0 });
 }
 
 // a CivitAI image's recipe, opened in ComfyUI (Model Librarian 1.29.0+): every open ComfyUI page is told, the first one
@@ -762,6 +960,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     switch (msg && msg.type) {
       case "siteOn": return sitesTurnedOn(SITES.filter((s) => (msg.sites || []).includes(s.key)));  // (the popup asked Chrome for them, in the click)
       case "siteOff": return turnOff(SITES.find((s) => s.key === msg.site));
+      case "look": await fresh(); return { ok: true };  // (a panel opened, or its tab came to the front: is ComfyUI still there?)
       case "model": return modelInfo(msg.page);
       case "companions": return companions(msg.baseModel, msg.fileName);
       case "recipe": return withComfy((base) => comfy.api(base, "/recipe/analyze", { method: "POST", body: { url: msg.url }, timeout: 60000 }));
@@ -890,6 +1089,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         await setupRules();
         const { settings } = await load();
         return comfy.detectAll(settings.saved);
+      }
+      case "waitsForget": {
+        const w = (await chrome.storage.local.get({ waiting: [] })).waiting.find((x) => x.key === msg.key);
+        if (w) await letGo(w);
+        return { ok: true };
       }
       case "pump": await pump(); return load();
       default: return { error: "unknown message" };
@@ -1046,7 +1250,7 @@ chrome.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
   }
 });
 chrome.runtime.onStartup.addListener(() => { setupRules(); setupMenu(); pump(); });
-chrome.alarms.create("pump", { periodInMinutes: 0.5 });
+setAlarm();
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "pump") pump(); });
 chrome.tabs.onUpdated.addListener((_id, info, tab) => {
   if (info.status === "complete" && tab.url && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(tab.url)) pump();

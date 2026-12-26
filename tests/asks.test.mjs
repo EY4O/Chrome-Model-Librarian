@@ -23,7 +23,7 @@ test("a script in a page asks only for what its own panel there does", () => {
   assert.equal(mayAsk("https://huggingface.co/a/b/blob/main/x.safetensors", "getUpdate"), false);
   assert.equal(mayAsk("https://www.pixiv.net/artworks/1", "charSave"), false, "Pixiv posts have no characters to read");
   // the popup's own: never a page's
-  for (const type of ["settings", "clear", "remove", "scan", "galleryPage", "cancel", "state", "pump", "siteOn", "siteOff"]) {
+  for (const type of ["settings", "clear", "remove", "scan", "galleryPage", "cancel", "state", "pump", "siteOn", "siteOff", "waitsForget"]) {
     for (const url of ["https://civitai.com/models/1", "https://huggingface.co/a/b/blob/main/x.safetensors", "https://danbooru.donmai.us/posts/1"]) {
       assert.equal(mayAsk(url, type), false, `${type} from ${url}`);
     }

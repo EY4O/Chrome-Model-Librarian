@@ -78,7 +78,7 @@
   root.append(style, wrap);
 
   // (the panel's building blocks, the list's keys and which page this is: content/shared.js, which the tests check)
-  const { h, fmtSize, ML_PAGE, atLeast, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
+  const { h, fmtSize, ML_PAGE, looking, atLeast, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
 
   const s = { page: null, key: null, open: false, info: null, error: null, versionId: null, queue: [], conn: { ok: false }, needs: {},
     recipe: null, imageUrl: null, saved: false, opened: null, prompto: null, withNeeds: true, later: [], collect: null,
@@ -86,6 +86,7 @@
     links: {},  // version id -> {phase: reading | pick | linking | done | error, list, text}: Link to a character, kept across redraws
     pictures: {} };  // an image's address -> {phase: saving | done | error, text}: Save picture for the Gallery, kept across redraws
 
+  const look = () => send({ type: "look" });  // is ComfyUI still there? (content/shared.js: looking says when)
   const page = () => civitaiPage(location.href);
 
   // ---------------------------------------------------------------- an image or post: every model it used
@@ -241,12 +242,12 @@
     const off = (s.conn.error || "ComfyUI isn't running") + (s.conn.need ? ", and it is what reads the image" : ". Model Librarian reads the image once it answers");
     const get = s.conn.need ? [" ", h("a", { href: ML_PAGE, target: "_blank", rel: "noopener noreferrer", style: "color:#7fb0ff" }, s.conn.need === "update" ? "Update Model Librarian ↗" : "Get Model Librarian ↗")] : null;
     if (s.page.kind !== "image") return void body.append(h("div", { class: "dim" }, `${off}, or open one of the post's images to save it or its recipe for Model Librarian Gallery.`, get));
-    body.append(h("div", { class: "dim" }, `${off}. Model Librarian Gallery can take it now: the picture with its generation data, or only its recipe (with Recipes on in the Gallery's Settings).`, get),
+    body.append(h("div", { class: "dim" }, `${off}. Save its recipe now, and it's in Model Librarian's Recipes once ComfyUI is back (or sooner, through Model Librarian Gallery with Recipes on). The picture itself is saved for the Gallery.`, get),
       h("div", { class: "acts" }, pictureButton(), h("button", { class: "dl ghost", "data-act": "recipe", disabled: s.leftForGallery === s.page.url, onclick: async () => {
         const x = await send({ type: "galleryRecipe", url: s.page.url, page: location.href });
         if (x && x.error) s.galleryError = x.error; else { s.galleryError = null; s.leftForGallery = s.page.url; }
         render();
-      } }, s.leftForGallery === s.page.url ? "✓ Recipe saved for the Gallery" : "Save recipe for the Gallery")));
+      } }, s.leftForGallery === s.page.url ? "✓ Recipe saved for later" : "Save recipe for later")));
     pictureSaid(body);
     if (s.galleryError) body.append(h("div", { class: "err" }, s.galleryError));
   }
@@ -503,7 +504,7 @@
     const isModel = s.page.kind === "model";
     const isCollection = s.page.kind === "collection";
     if (!s.open) {
-      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; if (!isModel && !isCollection && !s.recipe && !s.error) loadRecipe(s.imageUrl || s.page.url); render(); } },
+      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; look(); if (!isModel && !isCollection && !s.recipe && !s.error) loadRecipe(s.imageUrl || s.page.url); render(); } },
         h("img", { src: ICON, alt: "" }), isModel ? "Download with Model Librarian" : isCollection ? "Get this collection with Model Librarian" : "Get its models with Model Librarian", dot));
       return;
     }
@@ -768,6 +769,7 @@
   setInterval(badgesSoon, 30000, 0);
 
   sync();
+  looking(() => s.open, look);
   // pushState from the page's own scripts isn't visible here, so watch the address.
   if (window.navigation) navigation.addEventListener("navigatesuccess", () => setTimeout(sync, 50));
   setInterval(sync, 800);

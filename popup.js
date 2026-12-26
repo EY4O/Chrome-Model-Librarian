@@ -1,6 +1,7 @@
 // The toolbar popup: is ComfyUI there, the download queue with progress, and the ComfyUI address.
 import { fmtSize } from "./lib/civitai.js";
-import { ML_PAGE, howToGet, isLoopback, normalizeBase, originPattern } from "./lib/comfy.js";
+import { listed } from "./lib/waiting.js";
+import { ML_PAGE, howToGet, newer, isLoopback, normalizeBase, originPattern } from "./lib/comfy.js";
 import { saveStatus } from "./lib/gallery.js";
 import { SITES, originsOf, siteAt } from "./lib/sites.js";
 
@@ -117,7 +118,19 @@ async function drawLater() {
     h("button", { class: "link", title: "Remove", "aria-label": `Remove ${x.name}`, onclick: () => send({ type: "saveForLater", remove: true, entry: x }).then(drawLater) }, "×"))));
 }
 
-async function refresh() { const st = await send({ type: "state" }); if (st && st.conn) render(st); drawLater(); drawSave(); }
+// the characters and recipes that wait for ComfyUI, and for a day what was sent (background.js: deliver)
+async function drawWaits() {
+  const { waiting, delivered, conn } = await chrome.storage.local.get({ waiting: [], delivered: null, conn: {} });
+  const late = conn.ok && waiting.find((w) => w.error), old = conn.ok && !newer(conn.version, "1.24.0") && waiting.some((w) => w.kind === "character");
+  const told = delivered && Date.now() - delivered.at < 864e5 ? delivered : null;
+  $("waits").hidden = !waiting.length && !told;
+  $("waits").replaceChildren(
+    ...(waiting.length ? [h("div", { id: "waitsFor" }, `${conn.ok ? "Waiting to be sent" : "Waiting for ComfyUI"}: ${listed(waiting)}`, old ? h("div", { class: "warn" }, "Update Model Librarian to 1.24.0 or newer to send characters.") : null,
+      late ? h("div", { class: "warn" }, `${late.name} is tried again soon: ${late.error} `, h("button", { class: "link", onclick: () => { if (confirm(`Forget ${late.name}? It won't be sent.`)) send({ type: "waitsForget", key: late.key }); } }, "Forget it")) : null)] : []),
+    ...(told ? [h("div", { id: "waitsSent" }, `${told.sent ? "Sent to Model Librarian" : "Model Librarian couldn't take it"} (${new Date(told.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}): ${told.text}`)] : []));
+}
+
+async function refresh() { const st = await send({ type: "state" }); if (st && st.conn) render(st); drawLater(); drawSave(); drawWaits(); }
 async function check() { const st = await send({ type: "pump" }); if (st && st.conn) render(st); else refresh(); }
 const checkNow = () => { check(); scan(); };  // (and which ComfyUIs there are to choose from)
 

@@ -44,12 +44,13 @@
 
   // (the panel's building blocks and the list's keys: content/shared.js, which the tests check)
   // (and what a HuggingFace address is, a file's folder guessed from its name, and reading HuggingFace's file list)
-  const { h, fmtSize, notThere, send, planKey, urlKey: keyOfUrl, nameTaken, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
+  const { h, fmtSize, looking, notThere, send, planKey, urlKey: keyOfUrl, nameTaken, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
 
   // repo: a repository's file list ({loading} | {files, more} | {error, none}); folders: the folder picked for a file of
   // it (by its path), where it isn't the guess; have: its files that are in the library already, by SHA256
   const s = { page: null, key: null, open: false, queue: [], conn: { ok: false }, folder: null, plan: null, files: {}, retries: {}, error: null,
     repo: null, folders: {}, have: {} };
+  const look = () => send({ type: "look" });  // is ComfyUI still there? (content/shared.js: looking says when)
 
   function page() {
     if (location.hostname === "huggingface.co") return hfPage(location.href);
@@ -301,7 +302,7 @@
     if (!host.isConnected) document.documentElement.append(host);
     const dot = h("span", { class: "dot " + (s.conn.ok ? "ok" : "wait"), title: s.conn.ok ? `ComfyUI at ${s.conn.base}` : (s.conn.error || "ComfyUI isn't running") });
     if (!s.open) {
-      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; if (s.page.site === "ca") forgetDeclined(); ask(); render(); } },
+      wrap.replaceChildren(h("button", { class: "pill", onclick: () => { s.open = true; look(); if (s.page.site === "ca") forgetDeclined(); ask(); render(); } },
         h("img", { class: "ic", src: ICON, alt: "" }), "Download with Model Librarian", dot));
       return;
     }
@@ -342,6 +343,7 @@
     render();
   });
   sync();
+  looking(() => s.open, look);
   if (window.navigation) navigation.addEventListener("navigatesuccess", () => setTimeout(sync, 50));
   setInterval(sync, 1000);
 })();

@@ -188,8 +188,8 @@
     if (state.done) {
       body.innerHTML = state.done.map((r) => `<div class="card"><div class="title">${esc(r.name)}</div><div class="${r.error ? "err" : "dim"}">${esc(r.error ||
         (r.where === "ml" ? (r.created ? "Added to your characters in Model Librarian." : "Added to your character in Model Librarian.")
-          : r.why === "update" ? "Left for the Gallery, which adds it while it's open: this ComfyUI's Model Librarian is older than 1.24.0 (update it to file characters straight away)."
-            : "Left for the Gallery: ComfyUI isn't running, so the Gallery adds it to your characters while it's open."))}</div></div>`).join("");
+          : r.why === "update" ? "Kept for now: this ComfyUI's Model Librarian is older than 1.24.0. It's added to your characters once that is updated, or sooner by the Gallery while it's open."
+            : "Kept until ComfyUI is running: it's added to your characters then, or sooner by the Gallery while it's open."))}</div></div>`).join("");
       return;
     }
     if (!state.drafts.length) { body.innerHTML = '<p class="dim">This post has no character tags.</p>'; return; }

@@ -8,6 +8,9 @@ Gelbooru served from 127.0.0.1 (never the real sites), with a made-up character 
     the Gallery (beside this repo) files it into a made-up Model Librarian data folder
   - a picture saved from a post: the characters in it you don't have are offered on the page, one of yours by the same
     name in the other order picked to link to, and filed into it (mode "link"); the saved note lists the characters
+  - what waited: what the Gallery has filed isn't sent; a character and a CivitAI image's recipe saved while ComfyUI is
+    closed are sent once each when it's back, after the browser was closed and opened again, their notes removed and what
+    was sent said; one whose answer never came isn't sent twice; and with nothing waiting, no alarm is left
   - Gelbooru: the page's own tag groups and rating
   - CivitAI: a LoRA you have gets "Link to a character", which links it in Model Librarian
 
@@ -32,7 +35,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import R, ROOTS, SITES_AT, open_panel, own, staged_ext, turn_on_all  # noqa: E402
+from e2e_util import R, ROOTS, SITES_AT, open_panel, own, staged_ext, turn_on_all, worker  # noqa: E402
 
 HOSTS = ["danbooru.donmai.us", "cdn.donmai.us", "gelbooru.com", "img3.gelbooru.com", "civitai.com"]
 LORA_MODEL = {"id": 5001, "name": "Aurelia (Lighthouse Tales)", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -40,6 +43,8 @@ LORA_MODEL = {"id": 5001, "name": "Aurelia (Lighthouse Tales)", "type": "LORA", 
 LINKED = []    # bodies posted to the fake Model Librarian's /characters/{id}/lora
 SEEN = []      # (host, path, query) of every request to the staged sites
 POSTED = []    # bodies posted to the fake Model Librarian's /ext/characters
+RECIPES = []   # recipes saved into the fake Model Librarian
+DROP = []      # not empty: the next character is saved, and the answer is an error
 HAVE = []      # what the fake Model Librarian has
 TAG = "aurelia_(lighthouse_tales)"
 VALE = {"id": 5151, "rating": "g", "md5": "5151abcd", "file_ext": "jpg", "file_url": "https://cdn.donmai.us/original/b.jpg", "tag_string_artist": "sample_artist",
@@ -93,6 +98,8 @@ async def sites(request: web.Request):
     if host == "civitai.com":
         if path.startswith("/api/v1/models/5001"):
             return web.json_response(LORA_MODEL)
+        if path == "/images/7001":
+            return html("Image", "<h1>An image</h1>")
         if path.startswith("/models/5001"):
             return html("Aurelia", "<h1>Aurelia (Lighthouse Tales)</h1><p>A sample LoRA page.</p>")
     return web.Response(status=404, text="not staged")
@@ -117,10 +124,28 @@ async def ml(request: web.Request):
         b = await request.json()
         POSTED.append(b)
         c = b["character"]
+        if DROP and DROP[0] == "refuse":  # (as with a character list from a newer version)
+            DROP.clear()
+            return web.json_response({"error": "went wrong: a newer list"}, status=400)
+        if DROP:
+            DROP.clear()
+            HAVE.append({"id": "chr_00000077", "tag": c["tag"], "name": c["name"], "outfits": [c["outfit"]["name"]], "has_image": False})
+            return web.json_response({"error": "went wrong after saving"}, status=500)
         if c.get("mode") == "link":
             return web.json_response({"character": {"id": c["target"], "name": "Lumen Vale"}, "created": False})
+        if c.get("mode") == "outfit" and any(h["tag"] == c["tag"] for h in HAVE):  # (the same outfit again: once)
+            return web.json_response({"character": {"id": next(h["id"] for h in HAVE if h["tag"] == c["tag"]), "name": c["name"]}, "created": False})
         HAVE.append({"id": "chr_00000001", "tag": c["tag"], "name": c["name"], "outfits": [c["outfit"]["name"]], "has_image": bool(b.get("picture"))})
         return web.json_response({"character": {"id": "chr_00000001", "name": c["name"]}, "created": True})
+    if p == "/sm-fetcher/recipe/analyze":
+        b = await request.json()
+        return web.json_response({"recipe": {"schema": "recipe/1", "title": "A lighthouse", "created": None, "prompt": {"positive": "a lighthouse"}, "source": {"url": b["url"], "site": "civitai"}},
+                                  "thumb": None, "items": []})
+    if p == "/sm-fetcher/recipes" and request.method == "GET":
+        return web.json_response({"recipes": [{"id": "0" * 12, "source_url": r["source"]["url"], "created": r["created"]} for r in RECIPES]})
+    if p == "/sm-fetcher/recipes" and request.method == "POST":
+        RECIPES.append((await request.json())["recipe"])
+        return web.json_response({"recipe": RECIPES[-1]})
     return web.json_response({"error": "not here"}, status=404)
 
 
@@ -135,9 +160,23 @@ async def run(check, downloads):
         json.dump({"download": {"default_directory": downloads, "prompt_for_download": False}, "savefile": {"default_directory": downloads}}, f)
     staged_ext(profile)
     rules = ", ".join(f"MAP {h} {SITES_AT}" for h in HOSTS)
-    edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
-                             f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
-                             f"--host-resolver-rules={rules}", "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
+
+    def opened():
+        return subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
+                                 f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
+                                 f"--host-resolver-rules={rules}", "--ignore-certificate-errors", "--window-size=1280,900", "about:blank"])
+
+    async def popup(ext_id):  # (once the browser is up)
+        for _ in range(80):
+            try:
+                M.cdp_json("/json/list")
+                break
+            except OSError:
+                await asyncio.sleep(0.25)
+        ws, c = await M.tab(f"chrome-extension://{ext_id}/popup.html", 380, 1000)
+        await c.wait("document.readyState === 'complete' && globalThis.chrome && chrome.storage", 10)
+        return await worker(), ws, c
+    edge = opened()
     folder = os.path.join(downloads, "Model Librarian Gallery")
 
     async def panel_text(c, want, timeout=20):
@@ -256,8 +295,8 @@ async def run(check, downloads):
         await panel_text(c, "Appearance", 40)
         n = len(POSTED)
         await click(c, '[data-act="save"]')
-        txt = await panel_text(c, "Left for the Gallery", 40)
-        check("Left for the Gallery" in txt and len(POSTED) == n, "ComfyUI not running: left for the Gallery, nothing sent")
+        txt = await panel_text(c, "Kept until ComfyUI is running", 40)
+        check("Kept until ComfyUI is running" in txt and len(POSTED) == n, "ComfyUI not running: kept, and left for the Gallery; nothing sent")
         left = [x for x in (os.listdir(folder) if os.path.isdir(folder) else []) if x.endswith(".mlchar.json")]
         check(len(left) == 1 and left[0].startswith(TAG + " "), f"  in Downloads\\Model Librarian Gallery as <tag> <time>.mlchar.json ({left})")
         if left:
@@ -300,6 +339,119 @@ async def run(check, downloads):
               and str(POSTED[-1].get("picture", "")).startswith("data:image/webp"),
               f"  filed with the series, the site, its tags, and a picture (Rating: General) ({ch.get('appearance')}, {ch.get('outfit')})")
         await ws.close()
+
+        # ---- what waited for ComfyUI is sent when it's back
+        async def kept(c, key):
+            return await c.js(f"chrome.storage.local.get({{ {key}: null }}).then((s) => s.{key})")
+        off, on = (f"chrome.runtime.sendMessage({{ type: 'settings', base: '{b}' }})" for b in ("http://127.0.0.1:8219", M.ML))
+        for _ in range(120):
+            if not await kept(pop, "waiting"):
+                break
+            await asyncio.sleep(0.25)
+        check(await kept(pop, "waiting") in (None, []) and not await kept(pop, "delivered") and [b["character"]["tag"] for b in POSTED].count(TAG) == 1,
+              f"what the Gallery filed meanwhile isn't sent as well ({[b['character']['tag'] for b in POSTED]})")
+        await pop.js(off)
+        HAVE.clear()
+        POSTED.clear()
+        ws, c = await M.tab("https://danbooru.donmai.us/posts/4242", scale=1)
+        await c.wait("document.querySelector('.ml-char-add')", 20)
+        await c.js("document.querySelector('.ml-char-add').click()")
+        await panel_text(c, "Appearance", 40)
+        await click(c, '[data-act="save"]')
+        await panel_text(c, "Kept until ComfyUI is running", 40)
+        await ws.close()
+        ws, c = await M.tab("https://civitai.com/images/7001", scale=1)
+        later = f"{R}.querySelector('button[data-act=recipe]')"
+        await open_panel(own(c), f"!!{later}")
+        await own(c).press(later)
+        await own(c).wait(f"{later}.textContent === '✓ Recipe saved for later'", 15)
+        await ws.close()
+        await pop.wait("!document.getElementById('waits').hidden", 10)
+        said, alarm = await pop.js("document.getElementById('waits').textContent"), await pop.js("chrome.alarms.get('pump').then((a) => a && a.periodInMinutes)")
+        notes = sorted(x.split(" ")[0] for x in os.listdir(folder))
+        check(said == "Waiting for ComfyUI: 1 character and 1 recipe: Aurelia, CivitAI image 7001" and alarm == 2 and len(notes) == 2 and not POSTED,
+              f"ComfyUI closed: a character and a recipe wait, and the popup says so ({said!r}, looked for every {alarm} min, {notes})")
+        await pop.js(f"chrome.storage.local.get('settings').then((s) => chrome.storage.local.set({{ settings: {{ ...s.settings, base: '{M.ML}' }} }}))")  # (it's back once the browser is)
+        ews, e = await M.tab("edge://extensions/")  # (without developer mode, an extension from a folder is turned off when the browser starts again)
+        await e.wait("globalThis.chrome && chrome.developerPrivate", 10)
+        await e.js("chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })")
+        await ews.close()
+        bws = await M.websockets.connect(M.cdp_json("/json/version")["webSocketDebuggerUrl"], max_size=None)
+        await M.CDP(bws).call("Browser.close")
+        edge.wait(20)
+        for _ in range(20):  # (all of it: a new one started while the old one still closes would only be handed to that)
+            n = subprocess.run(["powershell", "-NoProfile", "-Command", "@(Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*" + os.path.basename(profile) + "*' }).Count"],
+                               capture_output=True, text=True).stdout.strip()
+            if n == "0":
+                break
+            await asyncio.sleep(0.5)
+        edge = opened()
+        sw, pws, pop = await popup(ext_id)
+        for _ in range(160):
+            if POSTED and RECIPES and not await kept(pop, "waiting"):
+                break
+            await asyncio.sleep(0.25)
+        for _ in range(2):
+            await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        await asyncio.sleep(1.5)
+        told = await kept(pop, "delivered") or {}
+        said, alarm = await pop.js("document.getElementById('waits').textContent"), await pop.js("chrome.alarms.get('pump').then((a) => !!a)")
+        left = await pop.js("chrome.storage.local.get(null).then((s) => Object.keys(s).filter((k) => k.startsWith('waits-')))")
+        check(len(POSTED) == 1 and POSTED[0]["character"]["tag"] == TAG and str(POSTED[0]["picture"]).startswith("data:image/webp") and len(RECIPES) == 1
+              and RECIPES[0]["source"]["url"] == "https://civitai.com/images/7001" and isinstance(RECIPES[0]["created"], int),
+              f"  the browser closed and opened again, ComfyUI back: each is sent, once ({len(POSTED)} characters, {len(RECIPES)} recipes)")
+        check(told.get("text") == "1 character and 1 recipe: Aurelia, CivitAI image 7001." and "Sent to Model Librarian (" in said and os.listdir(folder) == [] and not left and not alarm,
+              f"  what was sent is said, the Gallery's notes are gone, and with nothing waiting no alarm is left ({said!r}, {os.listdir(folder)}, {left}, {alarm})")
+        # saved, but the answer was an error: known again, not sent twice
+        await pop.js(off)
+        HAVE[:] = [{"id": "chr_00000001", "tag": "someone_else", "name": "Someone", "outfits": [], "has_image": False}]
+        POSTED.clear()
+        ws, c = await M.tab("https://danbooru.donmai.us/posts/4242", scale=1)
+        await c.wait("document.querySelector('.ml-char-add')", 20)
+        await c.js("document.querySelector('.ml-char-add').click()")
+        await panel_text(c, "Appearance", 40)
+        await click(c, '[data-act="save"]')
+        await panel_text(c, "Kept until ComfyUI is running", 40)
+        await ws.close()
+        DROP.append(1)
+        await pop.js(on)
+        await pop.wait("/Aurelia is tried again soon: went wrong/.test(document.getElementById('waits').textContent)", 40)
+        await pop.js("chrome.storage.local.get('waiting').then((s) => chrome.storage.local.set({ waiting: s.waiting.map((w) => ({ ...w, next: 0 })) }))")
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        for _ in range(100):
+            if not await kept(pop, "waiting"):
+                break
+            await asyncio.sleep(0.25)
+        check([h["tag"] for h in HAVE].count(TAG) == 1 and not await kept(pop, "waiting"), f"  saved, though the answer said otherwise: there once ({len(POSTED)} sent, {[h['tag'] for h in HAVE]})")
+        # refused once its note was gone: it's the only copy, so it's kept and tried again. And a download that now has the
+        # note's number, but isn't the note, is nobody's to delete
+        await pop.js(off)
+        HAVE.clear()
+        POSTED.clear()
+        ws, c = await M.tab("https://danbooru.donmai.us/posts/4242", scale=1)
+        await c.wait("document.querySelector('.ml-char-add')", 20)
+        await c.js("document.querySelector('.ml-char-add').click()")
+        await panel_text(c, "Appearance", 40)
+        await click(c, '[data-act="save"]')
+        await panel_text(c, "Kept until ComfyUI is running", 40)
+        await ws.close()
+        yours = await pop.js("chrome.downloads.download({ url: 'data:text/plain,yours', filename: 'yours.txt' })")
+        await pop.js(f"chrome.storage.local.get('waiting').then((s) => chrome.storage.local.set({{ waiting: s.waiting.map((w) => ({{ ...w, file: {yours} }})) }}))")
+        DROP.append("refuse")
+        await pop.js(on)
+        await pop.wait("/Aurelia is tried again soon: went wrong/.test(document.getElementById('waits').textContent)", 40)
+        body = await pop.js("chrome.storage.local.get(null).then((s) => Object.keys(s).filter((k) => k.startsWith('waits-')).length)")
+        await pop.js("chrome.storage.local.get('waiting').then((s) => chrome.storage.local.set({ waiting: s.waiting.map((w) => ({ ...w, next: 0 })) }))")
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        for _ in range(100):
+            if not await kept(pop, "waiting"):
+                break
+            await asyncio.sleep(0.25)
+        listed = await pop.js(f"chrome.downloads.search({{ id: {yours} }}).then((d) => d.length)")
+        check(body == 1 and [h["tag"] for h in HAVE] == [TAG] and not await kept(pop, "waiting"), f"  refused: kept, and sent when it's tried again ({[h['tag'] for h in HAVE]})")
+        check(os.path.exists(os.path.join(downloads, "yours.txt")) and listed == 1, "  a file of yours that got the note's number in Chrome's list isn't touched")
+        for x in os.listdir(folder):
+            os.remove(os.path.join(folder, x))
 
         # ---- CivitAI: a LoRA you have, linked to a character
         HAVE[:] = [{"id": "chr_00000001", "tag": TAG, "name": "Aurelia", "outfits": ["default"], "has_image": True}]

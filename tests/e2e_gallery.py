@@ -649,7 +649,7 @@ async def run(check, downloads):
         both = await x.js(f"[...{R}.querySelectorAll('.acts button')].map((b) => b.textContent)")
         await x.press(pbtn)
         note = await saved("civitai_2001.png")
-        check(both == ["Save picture for the Gallery", "Save recipe for the Gallery"] and note is not None,
+        check(both == ["Save picture for the Gallery", "Save recipe for later"] and note is not None,
               f"CivitAI: Save picture for the Gallery, on an image's page, saves the file as it was uploaded, named by what it is (a PNG, whatever its address says) ({both})")
         if note:
             check([note.get(k) for k in ("site", "post", "artist", "artist_url", "page", "title")]
@@ -679,8 +679,12 @@ async def run(check, downloads):
             if left:
                 break
             await asyncio.sleep(0.25)
-        check(len(left) == 1 and await x.js(f"{R}.querySelector('button[data-act=recipe]').textContent") == "✓ Recipe saved for the Gallery",
-              f"  Save recipe for the Gallery still leaves the image's recipe note ({left})")
+        try:
+            await x.wait(f"{R}.querySelector('button[data-act=recipe]').textContent === '✓ Recipe saved for later'", 10)
+        except RuntimeError:
+            left = []
+        check(len(left) == 1,
+              f"  Save recipe for later still leaves the image's recipe note ({left})")
         refused = [await x.js("chrome.runtime.sendMessage(%s).then((r) => (r && r.error) || 'answered')" % m) for m in (
             "{ type: 'galleryImage', url: 'https://example.com/images/5', shown: 'https://example.com/x.png' }", "{ type: 'galleryImage', url: 'https://civitai.com/models/5' }",
             "{ type: 'gallerySave', items: [{ src: 'https://image.civitai.com/a/b/width=450/c.jpeg' }] }")]
