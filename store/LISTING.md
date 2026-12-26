@@ -75,6 +75,8 @@ The screenshots use the README captures in `docs/images/`, taken on staged pages
 **Homepage URL:** `https://librarian.eternalpose.io/`
 **Support URL:** `https://github.com/EY4O/Chrome-Model-Librarian/issues`
 
+**Mature content** (under Additional fields): on. The extension works with sites that also host adult content (Danbooru, Gelbooru, e621 and others), and Google asks for the setting then. Without it the store rejected 0.14.0 on 25 December 2026 (violation "Grey Nickel", citing the description). With it, only people signed in to an adult Google account can get the extension, and signed-out visitors don't find it in the store's search.
+
 ---
 
 ## Privacy tab
