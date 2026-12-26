@@ -95,9 +95,10 @@
       h("div", { class: "meta" }, h("div", { class: "fn", title: p.path }, p.name), h("div", { class: "dim" }, p.repo, plan.size ? ` · ${fmtSize(plan.size)}` : ""),
         plan.error && !plan.offline ? h("div", { class: "err" }, plan.error) : null),  // (ComfyUI not running: said once, above)
       stateLabel(q, plan.status === "have" ? h("span", { class: "state ok" }, "✓ In your library")
+        : plan.status === "downloading" ? h("span", { class: "state" }, "Downloading")  // (asked for in ComfyUI itself)
         : plan.status === "taken" || nameTaken(s.queue, p.url, s.folder) ? h("span", { class: "state q" }, TAKEN)
         : h("button", { class: "dl", "aria-label": `Download ${p.name}`, onclick: () => enqueue({ kind: "url", url: p.url, folder: s.folder, title: `${p.repo}: ${p.name}`, file: p.name, size: plan.size || null, pageUrl: p.url }) }, "Download"))));
-    if (!q && plan.status === "taken") body.append(h("div", { class: "warn" }, `${s.folder} already has a file named ${p.name}, which may be this very file: Model Librarian hasn't read it yet, so it can't tell. If it isn't, pick another folder.`));
+    if (!q && plan.status === "taken") body.append(h("div", { class: "warn" }, `${s.folder} already has a file named ${p.name}, and Model Librarian can't tell whether it's this very file. If it isn't, pick another folder.`));
     else if (!q && nameTaken(s.queue, p.url, s.folder)) body.append(h("div", { class: "warn" }, `Another file named ${p.name} is on its way into ${s.folder}. Pick another folder for this one.`));
     body.append(h("div", { class: "row", style: "display:flex;align-items:center;gap:8px" }, h("span", { class: "dim" }, "Into"),
       h("select", { "data-list": "folder", "aria-label": "Folder in ComfyUI's models", onchange: (e) => { s.folder = e.target.value; planHf(); } }, FOLDERS.map((f) => h("option", { value: f, selected: f === s.folder }, f))),

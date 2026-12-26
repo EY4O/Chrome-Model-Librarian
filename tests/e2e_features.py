@@ -48,6 +48,7 @@ CALLS = []
 CIVARCHIVE = {"off": True}
 CIVARCHIVE_OFF = "Asking CivArchive is turned off in Model Librarian's Settings"
 HELD = {"version": None, "seconds": 0.0}  # a version whose /ext/download answer is held back (time to cancel it meanwhile)
+TWIN = {"by_name": False}  # what a Model Librarian that compares files of one name (1.30.12+) says of the second twin
 HELLO = {"version": "1.21.0", "status": 200}  # what Model Librarian says it is (an old one, or none: 404)
 SHA = "ab" * 32
 RAW_3003 ={"id": 3003, "name": "Paper Lantern", "type": "LORA", "creator": {"username": "sample_artist"}, "modelVersions": [
@@ -83,7 +84,8 @@ async def ml(request: web.Request):
                                   "models": {str(i): models.get(str(i), {"status": "missing"}) for i in body.get("model_ids") or []}})
     if p == "/sm-fetcher/ext/download-url" and "/sample-org/twins/" in str(body.get("url")):
         if "text_encoder_2" in body["url"]:  # (as Model Librarian answers when the folder has a file of that name, whichever it is)
-            return web.json_response({"status": "have", "file": "model.safetensors", "sha256": "d1" * 32, "folder": body.get("folder"), "rel": "model.safetensors"})
+            return web.json_response({"status": "have", "file": "model.safetensors", "sha256": "d1" * 32, "folder": body.get("folder"), "rel": "model.safetensors",
+                                      **({"by_name": True} if TWIN["by_name"] else {})})
         return web.json_response({"status": "started", "sha256": "d0" * 32, "job": {"id": "job-twin", "status": "queued", "done": 0, "total": M.GB}})
     if p == "/sm-fetcher/ext/jobs":
         return web.json_response({"jobs": [{"id": i, "status": "downloading", "done": 1, "total": 10, "speed": 1} for i in (request.query.get("ids") or "").split(",") if i]})
@@ -406,6 +408,26 @@ async def run(check):
                 break
             await asyncio.sleep(0.25)
         check(it.get("status") == "error" and "already has a file named model.safetensors" in it.get("error", ""), f"  and a file whose name alone is there isn't said to be yours ({it.get('status')}: {it.get('error')})")
+        # (from 1.30.12 on Model Librarian compares the two itself: its "have" counts, also for a folder its lookup doesn't cover, unless it says by_name)
+        old, HELLO["version"] = HELLO["version"], "1.30.12"
+        ends, plans = [], []
+        try:
+            await pop.js("chrome.storage.session.set({ looked: 0 }).then(() => chrome.runtime.sendMessage({ type: 'look' }))")
+            for by_name in (False, True):
+                TWIN["by_name"] = by_name
+                plans.append(await x.js(f"chrome.runtime.sendMessage({{ type: 'urlPlan', url: '{two}', folder: 'text_encoders' }}).then((r) => r.status)"))
+                await pop.js(f"chrome.storage.local.get({{ queue: [] }}).then(({{ queue }}) => chrome.runtime.sendMessage({{ type: 'remove', key: (queue.find((q) => q.url === '{two}') || {{}}).key || '' }}))")
+                await x.js(f"chrome.runtime.sendMessage({{ type: 'enqueue', item: {{ kind: 'url', url: '{two}', folder: 'text_encoders', title: 'Twin' }} }})")
+                for _ in range(40):
+                    it = next((i for i in await pop.js(queue) if i.get("url") == two), {})
+                    if it.get("status") not in (None, "queued"):
+                        break
+                    await asyncio.sleep(0.25)
+                ends.append(it.get("status"))
+        finally:
+            HELLO["version"], TWIN["by_name"] = old, False
+            await pop.js("chrome.storage.session.set({ looked: 0 }).then(() => chrome.runtime.sendMessage({ type: 'look' }))")
+        check(plans == ["have", "taken"] and ends == ["have", "error"], f"  and a Model Librarian that compares them is believed, unless it says it's only the name ({plans}; {ends})")
         await ws.close()
         # a page that isn't a repository: no button on HuggingFace's own sections; a name with no repository behind it says so when opened
         ws, c = await M.tab("https://huggingface.co/docs/hub", 1280, 400)

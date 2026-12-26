@@ -177,14 +177,20 @@ async function runCollect() {
 }
 
 const sameNameError = (item) => `Another file named ${Q.urlName(item.url)} is on its way into ${item.folder}. Pick another folder for this one, or rename the first when it's there.`;
-// Model Librarian says "have" to a file whose name is taken in that folder, whatever the file is. Is it only the name? (The
-// SHA256 HuggingFace lists isn't one of the library's: another file, or one it hasn't read yet.)
-async function onlyTheName(base, r) {
+// "have", but only because a file of that name is there? From 1.30.12 on Model Librarian compares the two, and says by_name
+// where it can't tell. An older one says "have" to the name, whatever the file is: there, the SHA256 HuggingFace lists is
+// looked for in the library (another file, one it hasn't read yet, or one in a folder it doesn't look through for this,
+// such as text_encoders: which of them can't be told).
+async function onlyTheName({ base, version }, r) {
+  if (r && r.status === "have" && comfy.newer(version || "0", "1.30.12")) return !!r.by_name;
   const sha = String((r && r.status === "have" && r.sha256) || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(sha)) return false;
   const a = await comfy.api(base, "/ext/lookup", { method: "POST", body: { hashes: [sha] } }).catch(() => null);
   return !!(a && a.hashes) && (a.hashes[sha] || {}).status !== "have";
 }
+
+const onlyNameError = (item) => `${item.folder} already has a file named ${Q.urlName(item.url)}, and Model Librarian can't tell whether it's this very file. If it isn't, pick another folder for this one.`;
+const URL_WAIT = 45000;  // (a file of that name already there may be read first, to compare it: up to 1 GB)
 
 // Has ComfyUI been looked for in the last half minute? (Remembered past this worker's sleep, not past the browser's.)
 const LOOKED_LATELY = 30 * 1000;
@@ -241,8 +247,8 @@ async function pumpOnce() {
         const taken = Q.nameTaken((await load()).queue, item, ["downloading"]);
         if (taken) res = { error: sameNameError(item) };
         else {
-          res = await comfy.api(conn.base, "/ext/download-url", { method: "POST", body: { url: item.url, folder: item.folder } });
-          if (await onlyTheName(conn.base, res)) res = { error: `${item.folder} already has a file named ${Q.urlName(item.url)}, which may be this very file: Model Librarian hasn't read it yet, so it can't tell. If it isn't, pick another folder for this one.` };
+          res = await comfy.api(conn.base, "/ext/download-url", { method: "POST", body: { url: item.url, folder: item.folder }, timeout: URL_WAIT });
+          if (await onlyTheName(conn, res)) res = { error: onlyNameError(item) };
         }
       } else if (item.kind === "plan") { // planned by Model Librarian's recipe reader: its regular download
         const r = await comfy.api(conn.base, "/download", { method: "POST", body: { ...item.download, auto_place: item.download.folder === "checkpoints" } });
@@ -353,7 +359,7 @@ async function withComfy(fn) {
   let { conn } = await load();
   if (!conn.ok || !(await lookedLately())) conn = await lookNow();
   if (!conn.ok) return { error: conn.error || "ComfyUI isn't running", offline: true };  // (offline: not a failure of the thing asked)
-  try { return await fn(conn.base); } catch (e) { return { error: e.message, status: e.status }; }
+  try { return await fn(conn.base, conn); } catch (e) { return { error: e.message, status: e.status }; }
 }
 
 // Badges on CivitAI's model cards: have / update, by model id (remembered for two minutes).
@@ -1005,9 +1011,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case "urlPlan":
         if (queueable({ kind: "url", url: msg.url, folder: msg.folder })) return { error: "Only a file on huggingface.co" };
-        return withComfy(async (base) => {
-          const r = await comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true } });
-          return (await onlyTheName(base, r)) ? { ...r, status: "taken" } : r;
+        return withComfy(async (base, conn) => {
+          const r = await comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true }, timeout: URL_WAIT });
+          return (await onlyTheName(conn, r)) ? { ...r, status: "taken" } : r;
         });
       case "hfHave": { // which of a HuggingFace repository's files are in the library already, by the SHA256 listed for each
         const hashes = shaList(msg.hashes);

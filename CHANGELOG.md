@@ -5,6 +5,7 @@ What each version of the extension added, fixed and changed. The rest of the sui
 - **0.17** — In your pictures
   - A model you have shows how many of your pictures used it, and the strength you usually give it (with a Model Librarian and a Gallery that share this)
   - 0.17.1 saves Pixiv animations up to four times faster
+  - 0.17.2 says it plainly when it can't tell whether a file of the same name is the one on the page
 - **0.16** — Sent when ComfyUI is back
   - Characters and recipes saved while ComfyUI is closed are sent to Model Librarian once it answers, and you're told what was sent
   - Sleeps while there's nothing to do

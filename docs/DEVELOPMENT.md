@@ -45,7 +45,7 @@ Besides the Recipes routes (`/recipe/analyze`, `/recipes`) and `/download`, the 
 | `POST /ext/companion-download` | `{base_model, file_name, name}` → one of those, downloaded (only listed files) |
 | `GET /ext/model?id=` | A CivitAI model's versions and files (1.14.0+) |
 | `POST /ext/civarchive` | `{sha256}` → yours, or CivArchive's live copies planned into a folder (1.15.0+). With CivArchive turned off in Model Librarian's Settings it answers 409 (1.30.2+), which the panel shows as an answer, not an error, and doesn't ask again until it's opened again |
-| `POST /ext/download-url` | `{url, folder, dry_run?}` → a HuggingFace file into the folder picked (1.15.0+) |
+| `POST /ext/download-url` | `{url, folder, dry_run?}` → a HuggingFace file into the folder picked (1.15.0+). `have` with `by_name: true` (1.30.12+): a file of that name is there, and it can't tell whether it's this one; a different file there, or on its way there, is a 400 that says so. Before 1.30.12 `have` may be for the name alone (`onlyTheName` in `background.js`) |
 | `GET /ext/jobs?ids=` | Progress of those downloads |
 | `POST /jobs/<id>/cancel`, `POST /jobs/<id>/retry` | The popup's Cancel and Retry, in Model Librarian itself (a retry carries on from where the file stopped) |
 | `GET /ext/characters` | Your characters (id, tag, name, aliases, series, outfits), for **+ Character** and **Link to a character** (1.24.0+) |
