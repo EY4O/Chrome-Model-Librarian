@@ -793,12 +793,13 @@ const forgetNote = async (w) => { if (await noteOf(w)) await chrome.downloads.er
 
 // Is the note's file still there? true, false, or null when Chrome's list no longer has it. Asking is what makes Chrome
 // look, but only so often (11 seconds apart as measured, now and then 14), and the answer after that has it:
-// chromeLooks(true) waits for one that's sure.
+// chromeLooks(true) waits for one that's sure (on a busy PC the answer itself takes a few seconds). Should it still be an
+// old answer, nothing is made twice: Model Librarian's own list is asked as well (sendCharacter, sendRecipe).
 async function chromeLooks(sure = false) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   if (sure) { await chrome.downloads.search({ limit: 1 }); await wait(15000); }
   await chrome.downloads.search({ limit: 1 });
-  await wait(1000);
+  await wait(sure ? 6000 : 1000);
 }
 const noteThere = async (w) => { const d = await noteOf(w); return d ? d.exists : null; };
 

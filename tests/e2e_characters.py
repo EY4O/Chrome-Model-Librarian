@@ -345,7 +345,7 @@ async def run(check, downloads):
         async def kept(c, key):
             return await c.js(f"chrome.storage.local.get({{ {key}: null }}).then((s) => s.{key})")
         off, on = (f"chrome.runtime.sendMessage({{ type: 'settings', base: '{b}' }})" for b in ("http://127.0.0.1:8219", M.ML))
-        for _ in range(120):
+        for _ in range(200):
             if not await kept(pop, "waiting"):
                 break
             await asyncio.sleep(0.25)
@@ -388,7 +388,7 @@ async def run(check, downloads):
             await asyncio.sleep(0.5)
         edge = opened()
         sw, pws, pop = await popup(ext_id)
-        for _ in range(160):
+        for _ in range(240):
             if POSTED and RECIPES and not await kept(pop, "waiting"):
                 break
             await asyncio.sleep(0.25)
@@ -416,10 +416,10 @@ async def run(check, downloads):
         await ws.close()
         DROP.append(1)
         await pop.js(on)
-        await pop.wait("/Aurelia is tried again soon: went wrong/.test(document.getElementById('waits').textContent)", 40)
+        await pop.wait("/Aurelia is tried again soon: went wrong/.test(document.getElementById('waits').textContent)", 60)
         await pop.js("chrome.storage.local.get('waiting').then((s) => chrome.storage.local.set({ waiting: s.waiting.map((w) => ({ ...w, next: 0 })) }))")
         await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
-        for _ in range(100):
+        for _ in range(200):
             if not await kept(pop, "waiting"):
                 break
             await asyncio.sleep(0.25)
@@ -440,11 +440,11 @@ async def run(check, downloads):
         await pop.js(f"chrome.storage.local.get('waiting').then((s) => chrome.storage.local.set({{ waiting: s.waiting.map((w) => ({{ ...w, file: {yours} }})) }}))")
         DROP.append("refuse")
         await pop.js(on)
-        await pop.wait("/Aurelia is tried again soon: went wrong/.test(document.getElementById('waits').textContent)", 40)
+        await pop.wait("/Aurelia is tried again soon: went wrong/.test(document.getElementById('waits').textContent)", 60)
         body = await pop.js("chrome.storage.local.get(null).then((s) => Object.keys(s).filter((k) => k.startsWith('waits-')).length)")
         await pop.js("chrome.storage.local.get('waiting').then((s) => chrome.storage.local.set({ waiting: s.waiting.map((w) => ({ ...w, next: 0 })) }))")
         await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
-        for _ in range(100):
+        for _ in range(200):
             if not await kept(pop, "waiting"):
                 break
             await asyncio.sleep(0.25)

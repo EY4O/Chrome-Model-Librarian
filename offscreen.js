@@ -39,26 +39,36 @@ async function get(url) {
   return { type: type.split(";")[0].trim().toLowerCase(), all, stop };
 }
 
-// the zip's frames, each drawn and made a WebP, then put together: every frame for the time Pixiv shows it
+// the zip's frames, each drawn and made a WebP, then put together: every frame for the time Pixiv shows it. Four at a
+// time, each line with a canvas of its own (making a WebP takes the browser a while, on a thread of its own)
+const LINES = 4;
 const BIGGEST_ZIP = 300 * 1024 * 1024, BIGGEST_FRAME = 60 * 1024 * 1024;
 async function animation(zip, said) {
   const files = zipEntries(zip).filter((f) => /\.(jpe?g|png|webp|gif)$/i.test(f.name));
   if (!files.length) throw new Error("There are no frames in it");
-  const delays = frameDelays(files, said), frames = [];
-  let canvas = null, ctx = null;
-  for (const [i, f] of files.entries()) {
-    if (f.size > BIGGEST_FRAME) throw new Error("A frame is too big");
+  if (files.some((f) => f.size > BIGGEST_FRAME)) throw new Error("A frame is too big");
+  const delays = frameDelays(files, said), frames = new Array(files.length);
+  const open = async (f) => {
     const packed = new Blob([f.data]);
-    const picture = f.method === 8 ? await new Response(packed.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob() : packed;
-    const bmp = await createImageBitmap(picture);
-    if (!canvas) { canvas = new OffscreenCanvas(bmp.width, bmp.height); ctx = canvas.getContext("2d"); }
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    bmp.close();
-    const webp = await canvas.convertToBlob({ type: "image/webp", quality: 0.92 });
-    frames.push({ webp: new Uint8Array(await webp.arrayBuffer()), delay: delays[i] });
-  }
-  return new Blob([animatedWebp(frames, canvas.width, canvas.height)], { type: "image/webp" });
+    return createImageBitmap(f.method === 8 ? await new Response(packed.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob() : packed);
+  };
+  const first = await open(files[0]), { width, height } = first;  // (its size is the animation's)
+  let next = 0;
+  const line = async () => {
+    const canvas = new OffscreenCanvas(width, height), ctx = canvas.getContext("2d");
+    while (next < files.length) {
+      const i = next++;
+      const bmp = i ? await open(files[i]) : first;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(bmp, 0, 0, width, height);
+      bmp.close();
+      const webp = await canvas.convertToBlob({ type: "image/webp", quality: 0.92 });
+      frames[i] = { webp: new Uint8Array(await webp.arrayBuffer()), delay: delays[i] };
+    }
+  };
+  try { await Promise.all(Array.from({ length: Math.min(LINES, files.length) }, line)); }
+  catch (e) { next = files.length; throw e; }  // (one that can't be read: the other lines stop too)
+  return new Blob(animatedWebp(frames, width, height), { type: "image/webp" });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {

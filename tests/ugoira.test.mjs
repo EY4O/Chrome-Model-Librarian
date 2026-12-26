@@ -59,9 +59,10 @@ test("how long each frame is shown: by its name, else by its place, else a tenth
   for (const none of [null, undefined, "x", [null, 7]]) assert.deepEqual(frameDelays(files, none), [100, 100, 100]);
 });
 
+const whole = (pieces) => new Uint8Array(Buffer.concat(pieces));  // (as a Blob puts them together)
 test("one animated WebP: every frame's own picture, unchanged, for its own time, playing for ever", () => {
   const frames = [{ webp: file("LOSSY_A"), delay: 80 }, { webp: file("LOSSY_B"), delay: 120 }, { webp: file("LOSSLESS"), delay: 1000 }];
-  const out = animatedWebp(frames, 4, 2);
+  const out = whole(animatedWebp(frames, 4, 2));
   assert.equal(kindOf(out), "webp");
   assert.equal(u32(out, 4), out.length - 8, "its length");
   const [head, anim, ...pieces] = chunks(out);
@@ -71,7 +72,7 @@ test("one animated WebP: every frame's own picture, unchanged, for its own time,
     [80, 120, 1000].map((ms) => ["ANMF", 0, 0, 3, 1, ms, 2]));
   pieces.forEach((c, i) => assert.deepEqual(Buffer.from(c.data.subarray(16)), Buffer.from(frames[i].webp.subarray(12)), "the frame's own picture, as it was"));
   // frames with alpha: the file says so, and the alpha goes along
-  const seen = animatedWebp([{ webp: file("ALPHA"), delay: 50 }], 4, 2);
+  const seen = whole(animatedWebp([{ webp: file("ALPHA"), delay: 50 }], 4, 2));
   assert.equal(chunks(seen)[0].data[0], 0x12);
   assert.deepEqual(chunks(chunks(seen)[2].data, 16).map((c) => c.type), ["ALPH", "VP8 "]);
   assert.equal(webpFrame(file("ALPHA_LOSSLESS")).alpha, true);
@@ -83,6 +84,6 @@ test("what can't be put together says so", () => {
   assert.throws(() => animatedWebp([ok], 0, 2), /size/);
   assert.throws(() => animatedWebp([ok], 4, 20000), /size/);
   assert.throws(() => animatedWebp([ok, { webp: zipEntries(file("ZIP_STORED"))[0].data }], 4, 2), /isn't a WebP/);
-  assert.equal(webpFrame(animatedWebp([ok], 4, 2)), null, "an animation isn't a frame");
+  assert.equal(webpFrame(whole(animatedWebp([ok], 4, 2))), null, "an animation isn't a frame");
   assert.equal(webpFrame(file("LOSSY_A").subarray(0, 30)), null, "a WebP cut short");
 });
