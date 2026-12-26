@@ -79,6 +79,8 @@ On a collection page, the panel lists the models whose cards are on the page. **
 
 ## Badges
 
+A model you have also says how many of your own pictures used it, and the strength you usually give it (0.17.0+): "In 340 of your pictures, usually at 0.7", under **✓ In your library** on CivitAI and in a HuggingFace repository's list, and when you point at a **✓ Have** badge. Model Librarian Gallery counts them and Model Librarian passes it on, so it takes a version of each that shares this; without it, nothing is shown.
+
 Every model card on CivitAI (home, search, a user's page, a collection) is checked against your library by model id: **✓ Have** when Model Librarian has a file of that model, **↑ Get update** when a newer version of one you have is out (from Model Librarian's update check). Click **↑ Get update** to queue the newer version's best file for your PC without opening the card. On a model page, a version you have with a newer one out shows **You have v1; v2 is newer** with **Get update**. The answers are cached for two minutes.
 
 Right-click a CivitAI model link anywhere for **Download with Model Librarian**: the best file for your PC (or the version the link points at) is queued, and a notification says so.

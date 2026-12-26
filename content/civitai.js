@@ -56,6 +56,7 @@
     .item .meta { flex: 1; min-width: 0; }
     .kind { font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #9a9aa3; letter-spacing: .4px; }
     .prompt { font-size: 12px; color: #c9c9cf; max-height: 54px; overflow: hidden; }
+    .used { max-width: 150px; margin-top: 2px; text-align: right; }
     .acts { display: flex; flex-wrap: wrap; gap: 6px; }
     .file > .acts, .item > .acts { flex-direction: column; flex-wrap: nowrap; align-items: stretch; flex: none; }
     .choices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
@@ -78,7 +79,7 @@
   root.append(style, wrap);
 
   // (the panel's building blocks, the list's keys and which page this is: content/shared.js, which the tests check)
-  const { h, fmtSize, ML_PAGE, looking, atLeast, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
+  const { h, fmtSize, ML_PAGE, looking, atLeast, usedIn, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
 
   const s = { page: null, key: null, open: false, info: null, error: null, versionId: null, queue: [], conn: { ok: false }, needs: {},
     recipe: null, imageUrl: null, saved: false, opened: null, prompto: null, withNeeds: true, later: [], collect: null,
@@ -356,6 +357,8 @@
       right = h("div", { class: "state" }, st.total ? `${pct}%` : "Starting…", h("div", { class: "bar" }, h("div", { style: `width:${pct}%` })));
     } else if (st.status === "done" || st.status === "have") {
       right = h("div", { class: "state ok", title: st.dest || "" }, st.status === "done" ? "✓ Downloaded" : "✓ In your library");
+      const used = f.primary ? usedIn(s.info?.owned?.[String(v.id)]?.pictures) : null;  // (the library's answer is about the primary file)
+      if (used) right.append(h("div", { class: "dim used" }, used));
       const link = f.primary ? linkControl(v) : null;
       if (link) right = h("div", { class: "acts" }, right, link);
     } else if (st.status === "error" || st.status === "cancelled") {
@@ -743,7 +746,7 @@
       face.style.cssText = "display:block;padding:2px 7px;";
       face.textContent = want === "have" ? "✓ Have" : want === "queued" ? "✓ Update queued" : "↑ Get update";
       b.attachShadow({ mode: "closed" }).append(face);
-      b.title = want === "have" ? `In your library (Model Librarian)${st.files > 1 ? `: ${st.files} files` : ""}`
+      b.title = want === "have" ? `In your library (Model Librarian)${st.files > 1 ? `: ${st.files} files` : ""}${usedIn(st.pictures) ? `. ${usedIn(st.pictures)}` : ""}`
         : want === "queued" ? "In the download list (toolbar popup)" : `You have it; ${st.update ? st.update.name : "a newer version"} is out. Click to download it (best file for your PC)`;
       const button = want === "update";
       b.style.cssText = `position:absolute;top:8px;left:8px;z-index:20;pointer-events:${button ? "auto" : "none"};${button ? "cursor:pointer;" : ""}border-radius:999px;font:700 11px/16px system-ui,sans-serif;`

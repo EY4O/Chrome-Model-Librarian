@@ -31,6 +31,13 @@ globalThis.MLShared = (() => {
     setInterval(() => { if (open() && !document.hidden) look(); }, 30000);
     if (!document.hidden) look();
   };
+  // how many of your own pictures used a model, as Model Librarian heard it from the Gallery ({n, last, s: the usual
+  // strength}): "In 340 of your pictures, usually at 0.7". null when it didn't say
+  const usedIn = (p) => {
+    const n = Math.floor(Number(p && p.n)), at = p && typeof p.s === "number" && Number.isFinite(p.s) ? String(Math.round(p.s * 100) / 100) : null;
+    if (!(n > 0)) return null;
+    return `In ${n === 1 ? "one" : n.toLocaleString("en-US")} of your pictures${at === null ? "" : `, ${n === 1 ? "" : "usually "}at ${at}`}`;
+  };
   // is version a the same as b or newer ("1.29.0")? (as lib/comfy.js: newer)
   const atLeast = (a, b) => {
     const [x, y] = [a, b].map((v) => String(v || "0").split(".").map(Number));
@@ -216,6 +223,6 @@ globalThis.MLShared = (() => {
     return `${t}_by_${String(artist).toLowerCase()}_d${Number(id).toString(36)}${ext}`;
   }
 
-  return { h, fmtSize, ML_PAGE, looking, atLeast, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
+  return { h, fmtSize, ML_PAGE, looking, atLeast, usedIn, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
     hfModelFiles, hfNext, SITES, siteOf, booruName, tweetName, deviationName };
 })();

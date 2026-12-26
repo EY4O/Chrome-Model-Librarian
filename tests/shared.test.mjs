@@ -57,6 +57,14 @@ test("a version is compared as the service worker does", () => {
   assert.equal(S.atLeast(undefined, "1.29.0"), false);
 });
 
+test("how many of your pictures used a model, only when Model Librarian says so", () => {
+  assert.equal(S.usedIn({ n: 340, last: 1766600000, s: 0.7 }), "In 340 of your pictures, usually at 0.7");
+  assert.equal(S.usedIn({ n: 1, s: 0.80000001 }), "In one of your pictures, at 0.8");
+  assert.equal(S.usedIn({ n: 1200 }), "In 1,200 of your pictures");  // (a checkpoint has no strength)
+  assert.equal(S.usedIn({ n: 12, s: null }), "In 12 of your pictures");
+  for (const none of [undefined, null, {}, { n: 0, s: 1 }, { n: "many" }, { s: 0.7 }]) assert.equal(S.usedIn(none), null);
+});
+
 test("what of a collection is still to ask for", () => {
   const list = [{ pageUrl: "https://civitai.com/models/1?modelVersionId=2", status: "queued" }, { pageUrl: "https://civitai.com/models/2", status: "error" }, { pageUrl: "https://huggingface.co/a/b", status: "queued" }, { status: "queued" }];
   assert.deepEqual(S.collectLeft(["1", "2", "3", "4", "5", "12"], list, [{ id: "3", skip: "nothing to download" }, { id: 4, have: true }, { id: "5", error: "no answer" }]), ["2", "5", "12"]);

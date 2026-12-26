@@ -44,6 +44,7 @@ LINKED = []    # bodies posted to the fake Model Librarian's /characters/{id}/lo
 SEEN = []      # (host, path, query) of every request to the staged sites
 POSTED = []    # bodies posted to the fake Model Librarian's /ext/characters
 RECIPES = []   # recipes saved into the fake Model Librarian
+USED = {}      # what the fake Model Librarian adds to a model you have
 DROP = []      # not empty: the next character is saved, and the answer is an error
 HAVE = []      # what the fake Model Librarian has
 TAG = "aurelia_(lighthouse_tales)"
@@ -112,7 +113,7 @@ async def ml(request: web.Request):
                                   "civitai_key": True, "active_downloads": 0, "system": M.SYSTEM})
     if p == "/sm-fetcher/ext/lookup":
         b = await request.json()
-        return web.json_response({"versions": {str(v): ({"status": "have", "folder": "loras", "rel": "chars/aurelia_v2.safetensors"} if v == 50011 else {"status": "missing"})
+        return web.json_response({"versions": {str(v): ({"status": "have", "folder": "loras", "rel": "chars/aurelia_v2.safetensors", **USED} if v == 50011 else {"status": "missing"})
                                                for v in b.get("version_ids") or []}, "hashes": {}, "models": {}})
     if p.startswith("/sm-fetcher/characters/") and p.endswith("/lora") and request.method == "POST":
         b = await request.json()
@@ -459,6 +460,8 @@ async def run(check, downloads):
         link = f"[...{R}.querySelectorAll('button')].find((b) => b.textContent === 'Link to a character')"
         await open_panel(own(c), f"!!({link})")
         check(await own(c).js(f"!!({link})"), "CivitAI: a LoRA you have offers Link to a character")
+        used = f"({R}.querySelector('.used') || {{}}).textContent || ''"
+        none = await own(c).js(used)
         await own(c).js(f"{link}.click()")
         await own(c).wait(f"{R}.querySelector('select.pick')", 15)
         await own(c).js(f"(() => {{ const s = {R}.querySelector('select.pick'); s.value = 'chr_00000001'; s.dispatchEvent(new Event('change')); }})()")
@@ -466,6 +469,14 @@ async def run(check, downloads):
         said = await own(c).js(f"{R}.querySelector('.link').textContent")
         check(LINKED == [("chr_00000001", {"name": "chars/aurelia_v2.safetensors"})] and "Aurelia's LoRA" in said,
               f"  linked in Model Librarian by its file in your library ({LINKED}, {said})")
+        await ws.close()
+        USED["pictures"] = {"n": 340, "last": 1766600000, "s": 0.7}
+        ws, c = await M.tab("https://civitai.com/models/5001/aurelia", scale=1)
+        await open_panel(own(c), f"!!({link})")
+        said = await own(c).js(used)
+        check(none == "" and said == "In 340 of your pictures, usually at 0.7", f"  a model you have: how many of your pictures used it, only when Model Librarian says so ({none!r}, {said!r})")
+        if os.environ.get("ML_E2E_SHOTS"):
+            await M.shot(c, os.path.join(os.environ["ML_E2E_SHOTS"], "used-in.png"))
         await ws.close()
 
         # ---- the right-click menu is registered

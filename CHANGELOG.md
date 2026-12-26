@@ -2,6 +2,8 @@
 
 What each version of the extension added, fixed and changed. The rest of the suite is on [the website's changelog](https://librarian.eternalpose.io/changelog.html).
 
+- **0.17** — In your pictures
+  - A model you have shows how many of your pictures used it, and the strength you usually give it (with a Model Librarian and a Gallery that share this)
 - **0.16** — Sent when ComfyUI is back
   - Characters and recipes saved while ComfyUI is closed are sent to Model Librarian once it answers, and you're told what was sent
   - Sleeps while there's nothing to do

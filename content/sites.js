@@ -44,7 +44,7 @@
 
   // (the panel's building blocks and the list's keys: content/shared.js, which the tests check)
   // (and what a HuggingFace address is, a file's folder guessed from its name, and reading HuggingFace's file list)
-  const { h, fmtSize, looking, notThere, send, planKey, urlKey: keyOfUrl, nameTaken, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
+  const { h, fmtSize, looking, usedIn, notThere, send, planKey, urlKey: keyOfUrl, nameTaken, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
 
   // repo: a repository's file list ({loading} | {files, more} | {error, none}); folders: the folder picked for a file of
   // it (by its path), where it isn't the guess; have: its files that are in the library already, by SHA256
@@ -169,7 +169,8 @@
             : taken ? h("span", { class: "state q" }, TAKEN)
             : h("button", { class: "dl", "aria-label": `Download ${f.path || f.name}`, onclick: () => enqueue({ kind: "url", url, folder, title: `${p.repo}: ${f.name}`, file: f.name, size: f.size || null, pageUrl: url }) }, "Download"))),
         // (the size first: it's the folder that is cut short when the line is too long)
-        mine ? h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", mine.folder && mine.rel ? `yours is ${mine.folder}/${mine.rel}` : ""].filter(Boolean).join(" · ")))
+        mine ? [h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", mine.folder && mine.rel ? `yours is ${mine.folder}/${mine.rel}` : ""].filter(Boolean).join(" · "))),
+            usedIn(mine.pictures) ? h("div", { class: "dim used" }, usedIn(mine.pictures)) : null]
           : h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", dir].filter(Boolean).join(" · ")), "Into",
             h("select", { "data-list": `folder-${i}`, "aria-label": `Folder in ComfyUI's models for ${f.name}`, onchange: (e) => { s.folders[f.path] = e.target.value; render(); } },
               FOLDERS.map((x) => h("option", { value: x, selected: x === folder }, x)))),
