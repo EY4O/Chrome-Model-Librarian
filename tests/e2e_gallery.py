@@ -43,7 +43,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import ROOTS, SITES_AT, Own, R, close_pages, open_panel, own, staged_ext, turn_on_all  # noqa: E402
+from e2e_util import ROOTS, SITES_AT, Own, R, close_pages, open_panel, own, staged_ext, turn_on_all, worker  # noqa: E402
 
 HOSTS = ["www.pixiv.net", "i.pximg.net", "x.com", "pbs.twimg.com", "danbooru.donmai.us", "pawchive.pw", "n2.pawchive.pw", "img.pawchive.pw",
          "www.deviantart.com", "images-wixmp-abc.wixmp.com", "gelbooru.com", "img3.gelbooru.com", "safebooru.donmai.us", "e926.net",
@@ -107,6 +107,7 @@ CIV = {  # an image's number -> the picture's name on the picture server, the fi
     "2003": ("c0000000-0000-4000-8000-000000002003", picture("JPEG", (90, 160, 90)), "image/jpeg", False),                # the API doesn't show it
     "2004": ("c0000000-0000-4000-8000-000000002004", picture("WEBP", (160, 90, 160), lossless=True), "image/webp", True), # a kind of file nothing is written into
     "2006": ("c0000000-0000-4000-8000-000000002006", MP4, "video/mp4", True),                                             # a video
+    "2007": ("c0000000-0000-4000-8000-000000002007", picture("PNG", (20, 90, 120)), "image/png", True),                   # one the server lets no site read
     "2005": ("c0000000-0000-4000-8000-000000002005", picture("JPEG", (220, 200, 80)), "image/jpeg", True),                # saved from the page, not from the panel
 }
 CIV_OTHER = ("c0000000-0000-4000-8000-000000009999", picture("PNG", (30, 30, 30)), "image/png")  # another picture shown on an image's page
@@ -139,7 +140,7 @@ def civitai(host, request):
     if host == "blobs-b2.civitai.com" and path.startswith("/file/blobs/"):
         f = {v[0]: v for v in list(CIV.values()) + [CIV_OTHER]}.get(path[12:])
         if f:
-            return web.Response(body=f[1], content_type=f[2], headers=OPEN_TO_ALL)
+            return web.Response(body=f[1], content_type=f[2], headers={} if path.endswith("2007") else OPEN_TO_ALL)
     return web.Response(status=404, text="not staged")
 
 
@@ -168,6 +169,12 @@ async def sites(request: web.Request):
         if path == "/ajax/illust/555/pages":
             base = "https://i.pximg.net/img-original/img/2024/01/01/00/00/00/555_p{}.png"
             return web.json_response({"error": False, "body": [{"urls": {"original": base.format(n), "small": base.format(n)}} for n in (0, 1)]})
+        if path == "/en/artworks/610":  # one whose original stops coming half way
+            return html("Stalled", "<img src='https://i.pximg.net/c/600x1200_90/img-master/img/2024/02/02/00/00/00/610_p0_master1200.jpg' width=600 height=800>")
+        if path == "/ajax/illust/610":
+            return web.json_response({"error": False, "body": {"illustTitle": "Stalled", "userName": "Mika", "userId": "42", "tags": {"tags": []}}})
+        if path == "/ajax/illust/610/pages":
+            return web.json_response({"error": False, "body": [{"urls": {"original": "https://i.pximg.net/img-original/img/2024/02/02/00/00/00/610_p0.png"}}]})
         if path == "/en/artworks/700":  # an animation: Pixiv's page draws it on a canvas
             return html("Waves", "<canvas width=600 height=400 style='display:block'></canvas>")
         if path == "/ajax/illust/700":
@@ -191,6 +198,12 @@ async def sites(request: web.Request):
             return web.Response(status=403, text="no referrer")
         if path.endswith("700_ugoira1920x1080.zip"):
             return film(ugoira(), "application/zip")
+        if "/img-original/" in path and "/610_p" in path:
+            r = web.StreamResponse(headers={"Content-Type": "image/png", "Content-Length": "500000"})
+            await r.prepare(request)
+            await r.write(png((40, 90, 160))[:500])
+            await asyncio.sleep(25)
+            return r
         if "/img-original/" in path and "/600_p" in path:
             await asyncio.sleep(1.5)
         return img((40, 90, 160))
@@ -292,6 +305,12 @@ async def run(check, downloads):
     with open(os.path.join(profile, "Default", "Preferences"), "w") as f:  # (downloads into the throwaway folder, without asking)
         json.dump({"download": {"default_directory": downloads, "prompt_for_download": False}, "savefile": {"default_directory": downloads}}, f)
     staged_ext(profile)
+    path = os.path.join(M.EXT, "offscreen.js")  # (how long a server may be quiet: 5 s here, not a minute)
+    with open(path, encoding="utf-8") as f:
+        script = f.read()
+    assert "QUIET = 60 * 1000" in script
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(script.replace("QUIET = 60 * 1000", "QUIET = 5 * 1000"))
     rules = ", ".join(f"MAP {h} {SITES_AT}" for h in HOSTS)
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
@@ -318,6 +337,13 @@ async def run(check, downloads):
         await pop.wait("document.readyState === 'complete'", 10)
         await pop.js(f"chrome.runtime.sendMessage({{ type: 'settings', base: '{M.ML}' }})")
         check(await pop.js("chrome.storage.local.get({ settings: {} }).then((s) => s.settings.base)") == M.ML, f"the extension looks for ComfyUI only at {M.ML}, where nothing listens")
+        said = "document.querySelector('#conn').innerText"
+        await pop.wait(f"{said}.includes('a free add-on')", 15)
+        text = await pop.js(said)
+        await pop.js("chrome.storage.local.set({ met: true }).then(() => 1)")
+        await pop.wait(f"!{said}.includes('a free add-on')", 5)
+        check("Saving pictures works without it" in text and "Downloads you click wait here" in await pop.js(said),
+              "the popup says what Model Librarian is and where to get it until it has answered once; after that, only that ComfyUI isn't running")
         await pws.close()
         close_pages(f"chrome-extension://{ext_id}/popup.html")
 
@@ -523,6 +549,19 @@ async def run(check, downloads):
             check(await swc.js("chrome.storage.local.get({ gsave: null }).then((s) => s.gsave)") is None, "  once")
         await ws.close()
 
+        # ---- a server that stops half way: the save is given up on (after a minute; after 5 s here), not waited for for ever
+        ws, c = await M.tab("https://www.pixiv.net/en/artworks/610", scale=1)
+        await c.wait("document.images[0] && document.images[0].complete", 20)
+        await own(c).wait(btn, 20)
+        await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        t = time.time()
+        await own(c).js(f"{btn}.click()")
+        await own(c).wait(f"/^Didn/.test({btn}.textContent.trim())", 20)
+        why = await own(c).js(f"{btn}.title")
+        check("stopped sending" in why and time.time() - t < 15, f"a picture whose server goes quiet half way is given up on, and why is said ({why!r}, {time.time() - t:.0f} s)")
+        await ws.close()
+
         # ---- videos: the button on a site's player (whose controls lie over the video), and what is saved
         async def film_button(url, selector):
             ws, c = await M.tab("about:blank", scale=1)
@@ -675,6 +714,10 @@ async def run(check, downloads):
         note, told, same = await told_after(x, "2006", "civitai_2006.mp4")
         check(note is not None and same and note.get("artist") == "lantern_maker" and "the video as it was uploaded" in told, f"  a video is saved as it was uploaded, named as one, and the panel says its data isn't written into it ({told!r})")
         await ws.close()
+        ws, x = await from_panel("2007")
+        note, told, same = await told_after(x, "2007", "civitai_2007.png")
+        check(note is not None and same and note.get("post") == "2007" and "couldn't be read first" in told, f"  one that can't be read is downloaded as CivitAI has it, and the panel says so ({told!r})")
+        await ws.close()
         ws, x = await from_panel("2003")
         note, told, same = await told_after(x, "2003", "civitai_2003.jpg")
         check(note is not None and same and [note.get(k) for k in ("site", "post", "page", "artist")] == ["civitai", "2003", "https://civitai.com/images/2003", None]
@@ -710,23 +753,51 @@ async def run(check, downloads):
         await own(c).wait(btn, 20)
         await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
         await own(c).wait(f"{btn} && !{btn}.hidden", 10)
-        await own(c).js(f"self.__btn = {btn}; 1")  # (kept: after the update this script can't ask the browser for it any more)
+        # (and a save under way, which the update stops: said in a notification, as nobody has the popup open)
+        await pws.close()
+        close_pages(f"chrome-extension://{ext_id}/popup.html")
+        await swc.js("chrome.storage.local.set({ gsave: { id: 'cut', total: 3, at: 1, saved: 1, failed: 0, done: false } }).then(() => 1)")
+        await c.js("document.images[0].id = 'same'; 1")
+        path = os.path.join(M.EXT, "manifest.json")
+        with open(path, encoding="utf-8") as f:
+            new = json.load(f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**new, "version": new["version"] + ".1"}, f)
         try:
             await asyncio.wait_for(swc.js("chrome.runtime.reload()"), 3)
         except Exception:  # noqa: BLE001 (the worker is gone before it answers)
             pass
+        await swws.close()
         await asyncio.sleep(3)
-        await own(c).js("self.__btn.click()")
-        label = ""
-        for _ in range(24):
-            label = await own(c).js("self.__btn.textContent.trim() + ' | ' + self.__btn.title")
-            if not label.startswith("Saving"):
+        sw = await worker()
+        swws = await M.websockets.connect(sw["webSocketDebuggerUrl"], max_size=None)
+        swc = M.CDP(swws)
+        cut = {}
+        for _ in range(20):
+            cut = await swc.js("Promise.all([chrome.storage.local.get({ gsave: null }), chrome.notifications.getAll()]).then(([{ gsave }, n]) => ({ stopped: !!(gsave && gsave.stopped), told: Object.keys(n) }))")
+            if cut["stopped"] and "ml-gallery-page-cut" in cut["told"]:
                 break
             await asyncio.sleep(0.25)
-        check(label.startswith("Reload the page |") and "was updated" in label, f"the extension updated while the page is open: the Save button says to reload the page ({label!r})")
+        check(cut["stopped"] and "ml-gallery-page-cut" in cut["told"], f"a save the browser stopped half way: a notification says so when the popup is closed ({cut})")
+        c.own = Own(c)  # (the updated extension's script, in a world of its own)
+        every = f"{ROOTS}.filter((r) => !r.querySelector('.panel') && r.querySelector('button > img')).length"
+        await own(c).wait(btn, 10)
+        n = await own(c).js(every)
+        before = len([x for x in os.listdir(folder) if x.startswith("555_p0")])
+        await c.js("document.images[0].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))")
+        await own(c).wait(f"{btn} && !{btn}.hidden", 10)
+        await own(c).js(f"{btn}.click()")
+        label = ""
+        for _ in range(40):
+            label = await own(c).js(f"{btn}.textContent.trim()")
+            if not label.startswith("Saving") and label != "Save":
+                break
+            await asyncio.sleep(0.25)
+        after = len([x for x in os.listdir(folder) if x.startswith("555_p0")])
+        check(n == 1 and label == "Saved ✓" and after > before and await c.js("!!document.getElementById('same')"),
+              f"the extension updated while the page is open: its Save button works on, without loading the page again, and there is one of it ({n}, {label!r})")
         await ws.close()
         await swws.close()
-        await pws.close()
     finally:
         edge.terminate()
         subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*" + os.path.basename(profile) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"], capture_output=True)

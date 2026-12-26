@@ -21,7 +21,7 @@ function h(tag, attrs, ...kids) {
 }
 
 const STATUS = {
-  queued: (x, conn) => h("span", { class: "warn" }, conn.ok ? "Sending to Model Librarian…" : "Queued: starts when ComfyUI is running"),
+  queued: (x, conn) => h("span", { class: "warn" }, conn.ok ? "Sending to Model Librarian…" : conn.need ? "Waiting for Model Librarian in ComfyUI" : "Waiting for ComfyUI to start"),
   downloading: (x) => {
     const pct = x.total ? Math.floor((100 * x.done) / x.total) : 0;
     return h("span", null, x.total ? `${pct}% · ${fmtSize(x.done)} of ${fmtSize(x.total)}${x.speed ? ` · ${fmtSize(x.speed)}/s` : ""}` : "Starting…");
@@ -34,17 +34,35 @@ const STATUS = {
     `⏰ Waiting until ${new Date(x.notBefore).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, then it starts by itself${x.why ? ` (${String(x.why).replace(/^CivitAI refused it even with your API key\. /, "").replace(/\.$/, "")})` : ""}`),
 };
 
-function render({ queue, conn, settings }) {
+// A redraw between a press and its release would put a new button under the mouse, and the click would be lost: it waits
+// until the button is let go (as in the panels; two seconds at most, as a release outside the popup is never heard of).
+let pressed = 0, held = null;
+addEventListener("pointerdown", (e) => { if (e.button === 0) pressed = Date.now(); }, true);
+addEventListener("click", () => { pressed = 0; }, true);
+for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => setTimeout(() => { pressed = 0; }), true);
+const pressing = () => Date.now() - pressed < 2000;
+
+let met = false;  // has Model Librarian ever answered here? (until it has, the popup says what it is and where to get it)
+function render(state) {
+  if (pressing()) {
+    if (!held) setTimeout(() => { const st = held; held = null; render(st); }, 300);
+    held = state;
+    return;
+  }
+  const { queue, conn, settings } = state;
   $("dot").className = "dot " + (conn.ok ? "ok" : "wait");
   $("conn").replaceChildren(conn.ok
     ? h("div", null, h("span", { class: "ok" }, "● "), `Connected to ComfyUI at ${conn.base}`, h("div", { class: "dim" },
         `Model Librarian ${conn.version}${conn.freeBytes != null ? ` · ${fmtSize(conn.freeBytes)} free in the models folder` : ""}`,
-        conn.civitaiKey ? null : " · no CivitAI key set (some models need one)"))
+        conn.civitaiKey ? null : " · no CivitAI key yet, which some models need: add it in Model Librarian's Settings in ComfyUI"))
+    : !met && !conn.need ? h("div", null, "Model downloads need ComfyUI with Model Librarian, a free add-on.",
+        h("div", { class: "row", style: "margin:6px 0" }, h("a", { href: ML_PAGE, target: "_blank" }, "Get Model Librarian ↗"), h("button", { class: "small ghost", onclick: checkNow }, "Check now")),
+        h("div", { class: "dim" }, "Have it already? Start ComfyUI, then press Check now. Saving pictures works without it."))
     : h("div", null, h("span", { class: "warn" }, "● "), conn.error || "Looking for ComfyUI…",
         // ComfyUI answered, without Model Librarian or with one too old: where it comes from
         howToGet(conn.need) ? h("div", { class: "dim how" }, howToGet(conn.need), " ", h("a", { href: ML_PAGE, target: "_blank" }, "Model Librarian on GitHub")) : null,
         h("div", { class: "dim" }, "Downloads you click wait here and start as soon as ComfyUI is running with Model Librarian."),
-        h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "small ghost", onclick: check }, "Check now"))));
+        h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "small ghost", onclick: checkNow }, "Check now"))));
   $("notify").checked = settings.notify !== false;
   $("withNeeds").checked = settings.withNeeds !== false;
   drawTargets(settings);
@@ -62,7 +80,7 @@ function item(x, conn) {
       x.status === "scheduled" ? h("button", { class: "small ghost", title: "If you've bought it on CivitAI", onclick: () => send({ type: "retry", key: x.key }).then(refresh) }, "Try now") : null,
       x.status === "downloading" ? h("button", { class: "small ghost", title: "Cancel it in Model Librarian (the part downloaded so far stays, so Retry carries on)",
         onclick: () => send({ type: "cancel", key: x.key }).then((r) => { if (r && r.error) alert(r.error); refresh(); }) }, "Cancel") : null,
-      h("button", { class: "link", title: x.status === "downloading" ? "Stop following it here (Model Librarian keeps downloading)" : "Remove from the list",
+      h("button", { class: "link", "aria-label": `Remove ${x.title}`, title: x.status === "downloading" ? "Stop following it here (Model Librarian keeps downloading)" : "Remove from the list",
         onclick: () => send({ type: "remove", key: x.key }).then(refresh) }, "×")),
     h("div", { class: "file dim", title: x.file }, [x.file, fmtSize(x.size)].filter(Boolean).join(" · ")),
     x.status === "downloading" ? h("div", { class: "bar" }, h("div", { style: `width:${pct}%` })) : null,
@@ -76,7 +94,7 @@ function drawTargets(settings) {
   const radio = (value, label, note, forget) => h("label", null,
     h("input", { type: "radio", name: "target", checked: (settings.base || "") === value, onchange: () => send({ type: "settings", base: value }).then(show) }),
     label, note ? h("span", { class: "dim" }, note) : null,
-    forget ? h("button", { class: "link", title: "Forget this address", onclick: (e) => { e.preventDefault(); send({ type: "settings", forget: value }).then(show); } }, "×") : null);
+    forget ? h("button", { class: "link", title: "Forget this address", "aria-label": `Forget ${label}`, onclick: (e) => { e.preventDefault(); send({ type: "settings", forget: value }).then(show); } }, "×") : null);
   const bases = [...new Set([...found.filter((f) => f.ok).map((f) => f.base), ...(settings.saved || [])])];
   $("targets").replaceChildren(radio("", "Find it", "first one answering"),
     ...bases.map((b) => {
@@ -90,16 +108,18 @@ async function scan() { const r = await send({ type: "scan" }); found = Array.is
 function show(st) { if (st && st.conn) render(st); else refresh(); }
 
 async function drawLater() {
+  if (pressing()) return void setTimeout(drawLater, 300);
   const { saved = [] } = await chrome.storage.local.get({ saved: [] });
   $("later").hidden = !saved.length;
   $("laterList").replaceChildren(...saved.map((x) => h("div", { class: "row" },
     h("a", { href: x.url, target: "_blank", style: "color:inherit;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, x.name),
     h("span", { class: "dim" }, x.type || ""),
-    h("button", { class: "link", title: "Remove", onclick: () => send({ type: "saveForLater", remove: true, entry: x }).then(drawLater) }, "×"))));
+    h("button", { class: "link", title: "Remove", "aria-label": `Remove ${x.name}`, onclick: () => send({ type: "saveForLater", remove: true, entry: x }).then(drawLater) }, "×"))));
 }
 
 async function refresh() { const st = await send({ type: "state" }); if (st && st.conn) render(st); drawLater(); drawSave(); }
 async function check() { const st = await send({ type: "pump" }); if (st && st.conn) render(st); else refresh(); }
+const checkNow = () => { check(); scan(); };  // (and which ComfyUIs there are to choose from)
 
 // ---------------------------------------------------------------- the picture sites, each turned on by itself (lib/sites.js)
 // What is on is what Chrome says. Chrome's question may close this popup: the service worker hears of the answer
@@ -114,7 +134,7 @@ async function drawSites() {
     h("input", { type: "checkbox", "data-site": s.key, checked: on.includes(s), onchange: (e) => (e.target.checked ? turnOn([s]) : turnOff(s)) }), s.name)));
   $("sitesAll").hidden = on.length === SITES.length;
   $("siteHere").hidden = !here || on.includes(here);
-  if (here) $("siteHere").replaceChildren(h("span", null, `The Save button is off on ${here.name}.`), h("span", { class: "spacer" }),
+  if (here) $("siteHere").replaceChildren(h("span", null, here.posts ? `Save and + Character are off on ${here.name}.` : `The Save button is off on ${here.name}.`), h("span", { class: "spacer" }),
     h("button", { class: "small", onclick: () => turnOn([here]) }, "Turn it on"));
 }
 // (Chrome is asked first thing: it only takes the question from a click)
@@ -122,7 +142,7 @@ async function turnOn(sites) {
   const asked = chrome.permissions.request({ origins: [...new Set(sites.flatMap(originsOf))] });
   const ok = await asked.catch((e) => { console.warn("Model Librarian:", e); return false; });
   if (ok) await send({ type: "siteOn", sites: sites.map((s) => s.key) });
-  $("siteMsg").textContent = ok ? "" : "Not allowed in Chrome, so nothing was turned on.";
+  $("siteMsg").textContent = ok ? "" : "You didn't allow it in Chrome, so nothing was turned on.";
   drawSites();
 }
 async function turnOff(site) {
@@ -140,9 +160,14 @@ let picks = [];
 const isFilm = (it) => !!it.frames || it.ext === ".mp4" || /\.(mp4|webm|mov|m4v)$/i.test(it.name || String(it.src).split(/[?#]/)[0]);
 function drawPicks() {
   $("galleryList").replaceChildren(...picks.map((p, i) => h("label", { class: "pick" + (p.on ? " on" : ""), title: p.item.name || p.item.src },
-    h("input", { type: "checkbox", checked: p.on, onchange: (e) => { picks[i].on = e.target.checked; drawPicks(); } }),
+    h("input", { type: "checkbox", checked: p.on, "aria-label": p.item.name || `Picture ${i + 1}`, onchange: (e) => { picks[i].on = e.target.checked; ticked(); } }),
     p.item.thumb || !isFilm(p.item) ? h("img", { src: p.item.thumb || p.item.src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : null,
     isFilm(p.item) ? h("span", { class: "film", title: "Video" }, "▶") : null)));
+  ticked();
+}
+// (what is ticked, shown on the pictures already there: they aren't drawn again, so the keyboard stays where it was)
+function ticked() {
+  [...$("galleryList").children].forEach((el, i) => { el.classList.toggle("on", picks[i].on); el.querySelector("input").checked = picks[i].on; });
   const n = picks.filter((p) => p.on).length;
   $("gallerySave").textContent = n ? `Save ${n}` : "Save";
   $("gallerySave").disabled = !n || saving;
@@ -158,8 +183,8 @@ $("galleryPick").onclick = async () => {
       : `${picks.length} ${picks.some((p) => isFilm(p.item)) ? "pictures and videos" : "pictures"} on this page.`;
   drawPicks();
 };
-$("galleryAll").onclick = () => { picks.forEach((p) => { p.on = true; }); drawPicks(); };
-$("galleryNone").onclick = () => { picks.forEach((p) => { p.on = false; }); drawPicks(); };
+$("galleryAll").onclick = () => { picks.forEach((p) => { p.on = true; }); ticked(); };
+$("galleryNone").onclick = () => { picks.forEach((p) => { p.on = false; }); ticked(); };
 // How a save stands is kept by the service worker (gsave in storage), not here: this popup closes as soon as you click
 // anywhere else, and the save carries on. Opened again, it shows how far it's got; how it went is said once (a
 // notification said it meanwhile if no popup was open), unless that was long ago.
@@ -199,7 +224,8 @@ $("save").onclick = async () => {
 };
 $("notify").onchange = (e) => send({ type: "settings", notify: e.target.checked });
 $("withNeeds").onchange = (e) => send({ type: "settings", withNeeds: e.target.checked });
-chrome.storage.onChanged.addListener((_c, area) => { if (area === "local") refresh(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area !== "local") return; if (ch.met) met = !!ch.met.newValue; refresh(); });
+met = (await chrome.storage.local.get({ met: false })).met;
 refresh();
 check();
 scan();

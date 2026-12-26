@@ -24,6 +24,11 @@ globalThis.MLShared = (() => {
     while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
     return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
   };
+  // While Model Librarian isn't there: why, what becomes of a download clicked now, and where Model Librarian comes from
+  // when a ComfyUI answered without it, or with one that is too old (conn.need: lib/comfy.js, as the address is)
+  const ML_PAGE = "https://github.com/EY4O/ComfyUI-Model-Librarian";
+  const notThere = (conn) => h("div", { class: "dim" }, `${conn.error || "ComfyUI isn't running"}. Downloads wait in the extension until then.`,
+    conn.need ? [" ", h("a", { href: ML_PAGE, target: "_blank", rel: "noopener noreferrer", style: "color:#7fb0ff" }, conn.need === "update" ? "Update Model Librarian ↗" : "Get Model Librarian ↗")] : null);
   // after the extension is updated or reloaded, a page's script is cut off from it: say so once, plainly
   const STALE_MSG = "Model Librarian for Chrome was updated: reload this page to use it again.";
   const send = (msg) => new Promise((res) => {
@@ -37,6 +42,24 @@ globalThis.MLShared = (() => {
   const keyOf = (versionId, fileId) => `${versionId}:${fileId || "primary"}`;
   const planKey = (d) => `p:${d.folder}/${d.rel}`.toLowerCase();
   const urlKey = (url, folder) => `u:${url}|${folder}`.toLowerCase();
+  // another file under way that has this HuggingFace file's name and folder (lib/queue.js: nameTaken; a test holds the two together)
+  const urlName = (url) => {
+    const last = String(url || "").split(/[?#]/)[0].split("/").pop();
+    try { return decodeURIComponent(last).toLowerCase(); } catch { return last.toLowerCase(); }
+  };
+  const nameTaken = (queue, url, folder) => queue.find((x) => x.kind === "url" && x.url !== url && x.folder === folder
+    && ["queued", "downloading"].includes(x.status) && urlName(x.url) === urlName(url)) || null;
+  // Of the models a collection's page asks for, the ones still to ask for: not the ones in the download list, nor the ones
+  // the page's last run passed over (yours already, or nothing to download). COLLECT_MOST: how many are taken in one go.
+  const COLLECT_MOST = 200;
+  function collectLeft(ids, queue, results) {
+    const asked = new Set((results || []).filter((r) => r.skip || r.have).map((r) => String(r.id)));
+    for (const x of queue) {
+      const m = !["error", "cancelled"].includes(x.status) && String(x.pageUrl || "").match(/\/models\/(\d+)/);
+      if (m) asked.add(m[1]);
+    }
+    return ids.filter((id) => !asked.has(String(id)));
+  }
   // A file's state on a model page: the download list first (a click on the version's main Download covers its primary
   // file), then what the library said of the version, which is about its primary file only.
   function fileState(queue, versionId, file, owned) {
@@ -74,6 +97,11 @@ globalThis.MLShared = (() => {
     const p = String(path || "").toLowerCase();
     const seg = FOLDERS.find((f) => p.split("/").includes(f)) || (p.split("/").includes("unet") ? "diffusion_models" : p.split("/").includes("clip") ? "text_encoders" : null);
     if (seg) return seg;
+    // (a repository in the diffusers layout names its folders after a pipeline's parts)
+    const part = p.split("/").slice(0, -1).pop() || "";
+    if (/^text_encoder(_\d+)?$/.test(part)) return "text_encoders";
+    if (/^transformer(_\d+)?$/.test(part)) return "diffusion_models";
+    if (part === "image_encoder") return "clip_vision";
     const n = p.split("/").pop();
     if (/vae/.test(n)) return "vae";
     if (/lora|lycoris|locon/.test(n)) return "loras";
@@ -175,6 +203,6 @@ globalThis.MLShared = (() => {
     return `${t}_by_${String(artist).toLowerCase()}_d${Number(id).toString(36)}${ext}`;
   }
 
-  return { h, fmtSize, STALE_MSG, send, keyOf, planKey, urlKey, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
+  return { h, fmtSize, ML_PAGE, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
     hfModelFiles, hfNext, SITES, siteOf, booruName, tweetName, deviationName };
 })();

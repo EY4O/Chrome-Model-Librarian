@@ -39,6 +39,29 @@ test("does the file say what made it", () => {
   assert.equal(hasGenData(Uint8Array.from(Buffer.from("not a picture"))), false);
 });
 
+test("a comment that says nothing of how the picture was made isn't generation data", () => {
+  // a PNG with one text piece, right after its header
+  const png = (type, data) => {
+    const src = pic("PNG"), body = Buffer.concat([Buffer.from(type), Buffer.from(data)]), n = Buffer.alloc(4), sum = Buffer.alloc(4);
+    n.writeUInt32BE(body.length - 4); sum.writeUInt32BE(crc32(body));
+    return Uint8Array.from(Buffer.concat([src.subarray(0, 33), n, body, sum, src.subarray(33)]));
+  };
+  const says = (type, data) => hasGenData(png(type, data));
+  assert.equal(says("tEXt", "Comment\0Created with GIMP"), false);
+  assert.equal(says("tEXt", "Comment\0[Untitled]"), false);
+  assert.equal(says("iTXt", "Comment\0\0\0en\0\0Three steps: 1, 2, 3"), false);
+  assert.equal(says("tEXt", 'Comment\0{"prompt": "a lantern", "steps": 28}'), true, "NovelAI's");
+  assert.equal(says("iTXt", 'Comment\0\0\0\0\0{"prompt": "提灯"}'), true, "and as UTF-8");
+  assert.equal(says("tEXt", "Comment\0a lantern\nSteps: 20, Sampler: Euler"), true);
+  assert.equal(says("tEXt", "parameters\0anything"), true);
+  // a JPEG with such a comment is given CivitAI's text before it: the first comment is the one a reader takes
+  const own = withParameters(pic("JPEG"), "Shot at dusk"), out = withParameters(own, TEXT);
+  assert.equal(hasGenData(own), false);
+  assert.equal(hasGenData(out), true);
+  const wide = (t) => Buffer.from(t, "utf16le").swap16().toString("latin1");
+  assert.ok(find(out, wide(TEXT.slice(0, 10))) > 0 && find(out, wide(TEXT.slice(0, 10))) < find(out, wide("Shot at dusk")));
+});
+
 test("a PNG is given the text as its parameters, right after its header, and is otherwise the same file", () => {
   const src = pic("PNG"), out = withParameters(src, TEXT);
   assert.equal(kindOf(out), "png");

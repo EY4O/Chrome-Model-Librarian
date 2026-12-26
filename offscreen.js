@@ -12,6 +12,33 @@ const PICTURES = ["png", "jpeg", "webp", "gif", "avif"];
 const held = new Map();
 const keep = (blob) => { const url = URL.createObjectURL(blob); held.set(url, true); return url; };
 
+// A file asked for, and given up on when nothing more of it comes for a minute: a server that goes quiet would leave the
+// save, and the ones after it, waiting for ever. (A slow one may take as long as it needs.) all(most): the whole of it,
+// "blob" or "arrayBuffer", up to that many bytes. An error with `direct`: Chrome's own downloader may still manage it.
+const QUIET = 60 * 1000;
+async function get(url) {
+  const ctl = new AbortController();
+  let timer = null, got = 0;
+  const heard = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(new Error("The site stopped sending it")), QUIET); };
+  const why = (e) => (ctl.signal.aborted ? ctl.signal.reason : e);
+  const tooBig = () => Object.assign(new Error("It's too big"), { direct: true });
+  const stop = () => { clearTimeout(timer); ctl.abort(); };
+  heard();
+  let r;
+  try { r = await fetch(url, { credentials: "omit", signal: ctl.signal }); }
+  catch (e) { clearTimeout(timer); throw ctl.signal.aborted ? why(e) : Object.assign(e, { direct: true }); }
+  if (!r.ok) { stop(); throw new Error(`The site said ${r.status}`); }
+  const type = r.headers.get("content-type") || "";
+  const all = async (as, most = Infinity) => {
+    if (Number(r.headers.get("content-length")) > most) { stop(); throw tooBig(); }
+    const counted = new TransformStream({ transform(chunk, out) { heard(); got += chunk.length; if (got > most) { const e = tooBig(); ctl.abort(e); throw e; } out.enqueue(chunk); } });
+    try { return await new Response(r.body ? r.body.pipeThrough(counted) : null, { headers: { "Content-Type": type } })[as](); }
+    catch (e) { throw why(e); }
+    finally { clearTimeout(timer); }
+  };
+  return { type: type.split(";")[0].trim().toLowerCase(), all, stop };
+}
+
 // the zip's frames, each drawn and made a WebP, then put together: every frame for the time Pixiv shows it
 const BIGGEST_ZIP = 300 * 1024 * 1024, BIGGEST_FRAME = 60 * 1024 * 1024;
 async function animation(zip, said) {
@@ -38,25 +65,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   // (only the extension's own service worker: its content scripts, inside web pages, share its id)
   if (sender.id !== chrome.runtime.id || sender.tab || !msg || msg.target !== "offscreen") return false;
   if (msg.type === "hold") {
-    fetch(msg.url, { credentials: "omit" }).then(async (r) => {
-      if (!r.ok) throw new Error(`The site said ${r.status}`);
-      if (msg.frames) {
-        if (Number(r.headers.get("content-length")) > BIGGEST_ZIP) throw new Error("It's too big");
-        return reply({ url: keep(await animation(new Uint8Array(await r.arrayBuffer()), msg.frames)), ext: ".webp" });
-      }
-      if (!msg.read) return reply({ url: keep(await r.blob()) });
-      const type = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-      const stop = () => { try { r.body?.cancel().catch(() => {}); } catch {} };
-      if (type.startsWith("video/")) { stop(); return reply({ video: type }); }  // (not read: it may be very big)
-      if (Number(r.headers.get("content-length")) > BIGGEST) { stop(); throw new Error("It's too big"); }
-      const bytes = new Uint8Array(await r.arrayBuffer());
+    get(msg.url).then(async (r) => {
+      if (msg.frames) return reply({ url: keep(await animation(new Uint8Array(await r.all("arrayBuffer", BIGGEST_ZIP)), msg.frames)), ext: ".webp" });
+      if (!msg.read) return reply({ url: keep(await r.all("blob")) });
+      if (r.type.startsWith("video/")) { r.stop(); return reply({ video: r.type }); }  // (not read: it may be very big)
+      const bytes = new Uint8Array(await r.all("arrayBuffer", BIGGEST));
       const kind = kindOf(bytes);
       if (kind === "mp4" || kind === "webm") return reply({ video: MIME[kind] });
-      if (!PICTURES.includes(kind) || bytes.length > BIGGEST) throw new Error(PICTURES.includes(kind) ? "It's too big" : "The site gave no picture");
+      if (!PICTURES.includes(kind)) throw new Error("The site gave no picture");
       const had = hasGenData(bytes);
       const out = !had && msg.parameters ? withParameters(bytes, String(msg.parameters)) : null;
       reply({ url: keep(new Blob([out || bytes], { type: MIME[kind] })), ext: EXT[kind], had, wrote: !!out });
-    }).catch((e) => reply({ error: e.message }));
+    }).catch((e) => reply({ error: e.message, direct: !!e.direct }));
     return true;
   }
   if (msg.type === "release") {

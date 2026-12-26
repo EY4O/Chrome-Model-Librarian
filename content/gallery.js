@@ -229,15 +229,20 @@
   here.show = () => { if (!window.__mlQuiet) { saveButton = saveButton || button(); saveButton.on(true); } };
   function button() {
   let off = false;
+  // (the button of the version before, left on the page when the extension was updated: this one takes its place)
+  for (const old of [...document.documentElement.children]) {
+    const r = old.tagName === "DIV" ? chrome.dom.openOrClosedShadowRoot(old) : null;
+    if (r && !r.querySelector(".panel") && r.querySelector("button > img")?.src === chrome.runtime.getURL("icons/icon32.png")) old.remove();
+  }
   const box = document.createElement("div");
   // closed: the page's own scripts can't reach the button, so they can't press it
   const root = box.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
     :host { all: initial; }
     button { position: fixed; z-index: 2147483000; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 8px; border-radius: 999px;
-      border: 1px solid rgba(255,255,255,.18); background: rgba(18,19,24,.88); color: #f2f2f4; font: 600 12px system-ui, "Segoe UI", sans-serif; cursor: pointer;
+      border: 1px solid rgba(255,255,255,.18); background: rgba(18,19,24,.88); color: #f2f2f4; font: 600 12px system-ui, "Segoe UI", sans-serif; cursor: pointer; white-space: nowrap;
       box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-    button:hover { background: #2f7cf6; border-color: #2f7cf6; }
+    button:hover { background: #1f6ae0; border-color: #2f7cf6; }
     button[hidden] { display: none; }
     img { width: 16px; height: 16px; }
   </style><button type="button" hidden title="Save to Downloads\\Model Librarian Gallery, with its artist, title and tags, for the Gallery to file">
@@ -267,8 +272,8 @@
     const r = target.getBoundingClientRect();
     if (r.width < MIN || r.height < MIN || r.bottom < 0 || r.top > innerHeight) return hide();
     btn.style.top = `${Math.max(8, r.top + 8)}px`;
-    btn.style.left = `${Math.min(innerWidth - 110, r.right - 92)}px`;
-    btn.hidden = false;
+    btn.hidden = false;  // (shown first: its width, which its words change, puts its right side by the picture's)
+    btn.style.left = `${Math.max(8, Math.min(innerWidth - 8, r.right - 8) - btn.offsetWidth)}px`;
   };
   const hide = () => { btn.hidden = true; target = null; };
   // What the mouse is on: a picture, or a video. A site's player lays its controls over the video, so the mouse never is

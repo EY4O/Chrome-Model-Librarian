@@ -6,6 +6,9 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
   - the card badges: a page sitting still isn't searched again and again; a card added later, or reused, gets its badge
   - "Get all missing" on a collection runs in the background, with progress, to the end; a second collection asked for
     meanwhile waits its turn, and both are queued in full
+  - a collection of more than 200: the button says how many it takes, and then offers the rest
+  - two files of a HuggingFace repository with one name for one folder: the second isn't offered, nor taken for the first
+  - the popup's buttons: a list that changes between the press and the release doesn't lose the click
   - a page's script asks only for what its own panel does: CivitAI's can't save pictures or change the settings,
     HuggingFace's can't start a collection, and only a HuggingFace file can be queued by its address
   - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
@@ -38,7 +41,7 @@ from aiohttp import web
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools", "media"))
 import make_media as M  # noqa: E402
-from e2e_util import OPEN, SITES_AT, Own, R, key, open_panel, own_world, worker  # noqa: E402
+from e2e_util import OPEN, SITES_AT, Own, R, copied_ext, key, open_panel, own_world, worker  # noqa: E402
 
 CALLS = []
 CIVARCHIVE = {"off": True}
@@ -75,6 +78,10 @@ async def ml(request: web.Request):
         hashes = {h: {"status": "have", "folder": "vae", "rel": "sample_vae.safetensors"} if h == HF_SHA["vae"] else {"status": "missing"} for h in body.get("hashes") or []}
         return web.json_response({"versions": {str(v): {"status": "missing"} for v in body.get("version_ids") or []}, "hashes": hashes,
                                   "models": {str(i): models.get(str(i), {"status": "missing"}) for i in body.get("model_ids") or []}})
+    if p == "/sm-fetcher/ext/download-url" and "/sample-org/twins/" in str(body.get("url")):
+        if "text_encoder_2" in body["url"]:  # (as Model Librarian answers when the folder has a file of that name, whichever it is)
+            return web.json_response({"status": "have", "file": "model.safetensors", "sha256": "d1" * 32, "folder": body.get("folder"), "rel": "model.safetensors"})
+        return web.json_response({"status": "started", "sha256": "d0" * 32, "job": {"id": "job-twin", "status": "queued", "done": 0, "total": M.GB}})
     if p == "/sm-fetcher/ext/jobs":
         return web.json_response({"jobs": [{"id": i, "status": "downloading", "done": 1, "total": 10, "speed": 1} for i in (request.query.get("ids") or "").split(",") if i]})
     if p == "/sm-fetcher/ext/civarchive":  # (as Model Librarian 1.30.2 answers with CivArchive turned off in its Settings; else: no copy)
@@ -92,6 +99,8 @@ HF_TREE = [  # HuggingFace's own list of a repository's files, as its API gives 
     [{"type": "file", "oid": "6", "size": 134, "lfs": {"oid": HF_SHA["vae"], "size": 242 * M.MB, "pointerSize": 134}, "path": "split_files/vae/sample_vae.safetensors"},
      {"type": "file", "oid": "7", "size": 134, "lfs": {"oid": HF_SHA["gguf"], "size": 3 * M.GB, "pointerSize": 134}, "path": "aurora_v3-Q4_K_M.gguf"}],
 ]
+HF_TWINS = [{"type": "file", "oid": str(i), "size": 134, "lfs": {"oid": f"d{i}" * 32, "size": M.GB, "pointerSize": 134}, "path": p}
+            for i, p in enumerate(("text_encoder/model.safetensors", "text_encoder_2/model.safetensors", "transformer/diffusion_pytorch_model.safetensors"))]
 HF_ASKED = []  # each time the file list was asked for
 
 
@@ -106,10 +115,14 @@ async def sites(request: web.Request):
         HF_ASKED.append(dict(request.query))
         more = {"Link": '<https://huggingface.co/api/models/sample-org/aurora-diffusion/tree/main?recursive=true&cursor=1>; rel="next"'} if n == 0 else {}
         return web.json_response(HF_TREE[n], headers=more)
+    if (request.host or "").split(":")[0] == "huggingface.co" and request.path == "/api/models/sample-org/twins/tree/main":
+        return web.json_response(HF_TWINS)
     if (request.host or "").split(":")[0] == "huggingface.co" and request.path.startswith("/api/models/"):
         return web.json_response({"error": "Repository not found"}, status=401)
-    if (request.host or "").split(":")[0] == "huggingface.co" and request.path in ("/sample-org/aurora-diffusion", "/sample-org/no-such-repo", "/docs/hub"):
+    if (request.host or "").split(":")[0] == "huggingface.co" and request.path in ("/sample-org/aurora-diffusion", "/sample-org/twins", "/sample-org/no-such-repo", "/docs/hub"):
         return M.page(request.path[1:], f"<h1>{request.path[1:]}</h1><p>Sample page of the model hub.</p>", site="Sample model hub")
+    if request.path == "/collections/300":  # (a big one: 230 models, none of them yours)
+        return M.page("Collection", "<h1>A big collection</h1>" + "".join(f'<a href="/models/{i}/m"><img src="/samples/1.jpg" alt="M{i}" width=20 height=20></a>' for i in range(50001, 50231)))
     if request.path.startswith("/collections/"):
         cards = "".join(f'<a class="card" href="/models/{i}/{n.lower().replace(" ", "-")}"><img src="/samples/{k + 1}.jpg" alt="{n}"><div>{n}</div></a>'
                         for k, (i, n, _) in enumerate(M.CARDS))
@@ -156,6 +169,7 @@ async def drawn_again(x, pop, within=3.0):
 
 async def run(check):
     profile = tempfile.mkdtemp(prefix="ml_ext_edge_")
+    copied_ext(profile)
     edge = subprocess.Popen([M.EDGE, "--headless=new", f"--remote-debugging-port={M.CDP_PORT}", f"--user-data-dir={profile}",
                              f"--load-extension={M.EXT}", f"--disable-extensions-except={M.EXT}", "--no-first-run",
                              f"--host-resolver-rules=MAP civitai.com {SITES_AT}, MAP huggingface.co {SITES_AT}, MAP civarchive.com {SITES_AT}",
@@ -275,6 +289,19 @@ async def run(check):
         check("Another collection" not in text and any(re.match(r"^\d+ (queued|already)", l) or "already" in l for l in text.splitlines()),
               f"  and then how its own went ({next((l for l in text.splitlines() if 'queued' in l or 'already' in l), '')!r})")
 
+        # ---- a collection of more than 200: how many are taken is said, and the next click offers the others
+        ws3, c3 = await M.tab("https://civitai.com/collections/300")
+        x3 = Own(c3)
+        get = f"([...{R}.querySelectorAll('button.dl')].map((b) => b.textContent).find((t) => /missing/.test(t)) || '')"
+        await open_panel(x3, f"/of 230 missing/.test({get})")
+        first = await x3.js(get)
+        await pop.js("""chrome.storage.local.set({ collect: { started: 1, host: 'civitai.com', page: '/collections/300', what: 'models', total: 200, pending: [],
+            results: Array.from({ length: 200 }, (_, i) => ({ id: String(50001 + i), skip: 'nothing to download' })) } }).then(() => 1)""")
+        await x3.wait(f"!/of 230/.test({get})", 5)
+        check(first.startswith("Get the first 200 of 230 missing") and (await x3.js(get)).startswith("Get all 30 missing"),
+              f"a collection of 230: the button says it takes the first 200, then offers the other 30 ({first!r}, {await x3.js(get)!r})")
+        await ws3.close()
+
         # ---- a page's script asks only for what its own panel does (a page that got hold of it can't do more)
         refused = [await x.js("chrome.runtime.sendMessage(%s).then((r) => (r && r.error) || 'answered')" % m) for m in (
             "{ type: 'gallerySave', items: [{ src: 'https://civitai.com/samples/1.jpg' }] }", "{ type: 'settings', base: 'http://127.0.0.1:1' }",
@@ -354,6 +381,28 @@ async def run(check):
         sent = called("POST", "/sm-fetcher/ext/download-url", url=gguf)
         check(now == "loras" and kept and len(got) == 1 and got[0].get("folder") == "loras" and bool(sent) and sent[-1][3].get("folder") == "loras",
               f"  and a file of it, its folder changed from the keyboard, is queued by its own page into that folder ({now}; {[(i.get('url'), i.get('folder')) for i in got]})")
+        await ws.close()
+        # two of a repository's files with one name, for one folder: only one of them can go there
+        ws, c = await M.tab("https://huggingface.co/sample-org/twins", 1280, 700)
+        x = Own(c)
+        await open_panel(x, f"{R}.querySelectorAll('.item.col button.dl').length === 3")
+        rows = await x.js(f"[...{R}.querySelectorAll('.item.col')].map((r) => r.querySelector('select').value)")
+        one, two = (f"https://huggingface.co/sample-org/twins/blob/main/{n}/model.safetensors" for n in ("text_encoder", "text_encoder_2"))
+        await x.press(f"{R}.querySelector('button.dl[aria-label=\"Download text_encoder/model.safetensors\"]')")
+        await x.wait(f"[...{R}.querySelectorAll('.item.col')].some((r) => /Name taken/.test(r.textContent))", 10)
+        said = await x.js(f"[...{R}.querySelectorAll('.item.col')].find((r) => /Name taken/.test(r.textContent)).textContent")
+        r = await x.js(f"chrome.runtime.sendMessage({{ type: 'enqueue', item: {{ kind: 'url', url: '{two}', folder: 'text_encoders' }} }})")
+        check(rows == ["text_encoders", "text_encoders", "diffusion_models"] and "Another model.safetensors is on its way into text_encoders" in said and "Another file named" in (r or {}).get("error", ""),
+              f"two files with one name, both for text_encoders: the second isn't offered while the first is on its way ({rows}; {r})")
+        # (the first is there: Model Librarian says "have" to the second for its name alone, which isn't passed off as having it)
+        await pop.js(f"chrome.storage.local.get({{ queue: [] }}).then(({{ queue }}) => chrome.runtime.sendMessage({{ type: 'remove', key: (queue.find((q) => q.url === '{one}') || {{}}).key || '' }}))")
+        await x.js(f"chrome.runtime.sendMessage({{ type: 'enqueue', item: {{ kind: 'url', url: '{two}', folder: 'text_encoders', title: 'Twin' }} }})")
+        for _ in range(40):
+            it = next((i for i in await pop.js(queue) if i.get("url") == two), {})
+            if it.get("status") not in (None, "queued"):
+                break
+            await asyncio.sleep(0.25)
+        check(it.get("status") == "error" and "already has a file named model.safetensors" in it.get("error", ""), f"  and a file whose name alone is there isn't said to be yours ({it.get('status')}: {it.get('error')})")
         await ws.close()
         # a page that isn't a repository: no button on HuggingFace's own sections; a name with no repository behind it says so when opened
         ws, c = await M.tab("https://huggingface.co/docs/hub", 1280, 400)
@@ -499,6 +548,21 @@ async def run(check):
         it = next(x for x in q if x["key"] == item["key"])
         check(r.get("resumed") and called("POST", "/sm-fetcher/jobs/job-broken/retry") and it["status"] == "downloading" and it["jobId"] == "job-resumed",
               f"popup Retry: carried on in Model Librarian ({it['status']}, {it['jobId']}; answered {r})")
+        # ---- the popup's list drawn again between a button's press and its release: the click still counts
+        gone = await pop.js("(() => { const b = document.querySelector('#queue .item button.link'); b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, b.getAttribute('aria-label')]; })()")
+        n = len(await pop.js(queue))
+        await pop.call("Input.dispatchMouseEvent", type="mousePressed", x=gone[0], y=gone[1], button="left", clickCount=1)
+        await pop.js("document.querySelector('#queue .item button.link').__mine = true; 1")
+        await pop.js(NUDGE)
+        await asyncio.sleep(0.6)
+        same = await pop.js("!!document.querySelector('#queue .item button.link').__mine")
+        await pop.call("Input.dispatchMouseEvent", type="mouseReleased", x=gone[0], y=gone[1], button="left", clickCount=1)
+        for _ in range(20):
+            now = len(await pop.js(queue))
+            if now < n:
+                break
+            await asyncio.sleep(0.1)
+        check(same and now == n - 1 and gone[2].startswith("Remove "), f"popup: a list that changes while a button is pressed doesn't lose the click ({n} -> {now}; {gone[2]!r})")
         # ---- the right-click menu is registered
         menu = await swc.js("new Promise((r) => chrome.contextMenus.update('ml-download', {}, () => r(!chrome.runtime.lastError)))")
         check(menu, "right-click: the Download with Model Librarian menu is there")

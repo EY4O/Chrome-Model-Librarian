@@ -26,14 +26,28 @@ HOSTS_0_10 = ["https://www.pixiv.net/*", "https://x.com/*", "https://twitter.com
               "https://*.gelbooru.com/*", "https://e926.net/*", "https://static1.e621.net/*", "https://static1.e926.net/*", "https://pawchive.pw/*", "https://i.pximg.net/*"]
 
 
-def staged_ext(folder):
-    """A copy of the extension in this folder, its manifest with 0.10.0's version and host permissions. M.EXT is it from here on."""
+def copied_ext(folder):
+    """A copy of the extension in this folder, which looks for ComfyUI on a port nothing listens on until it's told which
+    one: a ComfyUI of yours that is running is never asked anything. M.EXT is it from here on."""
     src, M.EXT = M.EXT, os.path.join(folder, "ext")
     os.makedirs(M.EXT)
     for f in ("background.js", "popup.html", "popup.css", "popup.js", "offscreen.html", "offscreen.js", "manifest.json"):
         shutil.copy(os.path.join(src, f), M.EXT)
     for d in ("content", "lib", "icons"):
         shutil.copytree(os.path.join(src, d), os.path.join(M.EXT, d))
+    path = os.path.join(M.EXT, "lib", "comfy.js")
+    with open(path, encoding="utf-8") as f:
+        script = f.read()
+    ports = "DEFAULT_PORTS = [8188, 8000, 8189]"
+    assert ports in script
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(script.replace(ports, "DEFAULT_PORTS = [9]"))
+    return M.EXT
+
+
+def staged_ext(folder):
+    """copied_ext, its manifest with 0.10.0's version and host permissions."""
+    copied_ext(folder)
     path = os.path.join(M.EXT, "manifest.json")
     with open(path, encoding="utf-8") as f:
         now = f.read()
@@ -120,7 +134,7 @@ async def own_world(c):
         m = json.loads(await c.ws.recv())
         ctx = m.get("params", {}).get("context", {}) if m.get("method") == "Runtime.executionContextCreated" else {}
         if ctx.get("auxData", {}).get("type") == "isolated" and ctx.get("name") == name:
-            found = ctx["id"]
+            found = max(found or 0, ctx["id"])  # (after an update the old version's is still there: the newest is the one that runs)
         if m.get("id") == my:
             return found
 

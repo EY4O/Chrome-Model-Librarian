@@ -51,7 +51,7 @@
   const root = box.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
     :host { all: initial; }
-    .panel { position: fixed; z-index: 2147483001; top: 12px; right: 12px; bottom: 12px; width: 380px; max-width: calc(100vw - 24px); display: flex; flex-direction: column;
+    .panel { color-scheme: dark; position: fixed; z-index: 2147483001; top: 12px; right: 12px; bottom: 12px; width: 380px; max-width: calc(100vw - 24px); display: flex; flex-direction: column;
       background: #16171c; color: #e8e8ea; border: 1px solid #2f323b; border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.5);
       font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; transform: translateX(16px); opacity: 0; transition: transform .2s ease-out, opacity .2s ease-out; }
     .panel.open { transform: none; opacity: 1; }
@@ -74,8 +74,8 @@
     input[type=text] { background: #0f1014; color: #e8e8ea; border: 1px solid #2f323b; border-radius: 7px; padding: 6px 8px; font: inherit; min-width: 0; }
     input[type=text]:focus-visible, button:focus-visible, input[type=checkbox]:focus-visible { outline: 2px solid #2f7cf6; outline-offset: 1px; }
     input[type=checkbox] { margin: 0; accent-color: #2f7cf6; width: 15px; height: 15px; }
-    button { border: 0; border-radius: 7px; padding: 6px 12px; background: #2f7cf6; color: #fff; font: 600 12px system-ui, sans-serif; cursor: pointer; }
-    button:hover { filter: brightness(1.12); }
+    button { border: 0; border-radius: 7px; padding: 6px 12px; background: #1f6ae0; color: #fff; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+    button:hover { filter: brightness(1.08); }
     button:disabled { opacity: .5; cursor: default; filter: none; }
     button.ghost { background: #2c2f37; color: #e8e8ea; }
     button.x { background: none; color: #9a9aa3; font-size: 18px; line-height: 1; padding: 2px 6px; }
@@ -314,7 +314,7 @@
   style.textContent = `.ml-char-add { margin-left: 6px; padding: 0 9px; height: 22px; border-radius: 999px; border: 1px solid #2f7cf6; background: transparent;
     color: inherit; font: 600 11px/20px system-ui, sans-serif; cursor: pointer; vertical-align: middle; opacity: .8; transition: opacity .15s, background .15s; }
     @media (prefers-reduced-motion: reduce) { .ml-char-add { transition: none; } }
-    .ml-char-add:hover, .ml-char-add:focus-visible { opacity: 1; background: #2f7cf6; color: #fff; }
+    .ml-char-add:hover, .ml-char-add:focus-visible { opacity: 1; background: #1f6ae0; color: #fff; }
     .ml-char-add[data-state="done"] { border-color: #3fb950; opacity: 1; }`;
   document.head.append(style);
   function markButtons(tag) {
@@ -338,6 +338,7 @@
       li.append(btn);
     }
   }
+  for (const old of document.querySelectorAll(".ml-char-add")) old.remove();  // (the version's before, left there when the extension was updated: they answer no more)
   addButtons();
   here.show = addButtons;
   const SITE = donmai ? "danbooru" : e621 ? "e621" : /(^|\.)gelbooru\.com$/.test(host) ? "gelbooru" : "safebooru";  // (as lib/sites.js names them)

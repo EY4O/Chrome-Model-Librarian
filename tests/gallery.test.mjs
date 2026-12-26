@@ -8,6 +8,9 @@ test("names Windows takes", () => {
   assert.equal(safeName("trailing. .jpg"), "trailing.jpg");
   assert.equal(safeName("x".repeat(300) + ".png").length, 124);
   assert.equal(safeName(".. .. x.png"), "x.png", "Chrome refuses a name starting with a dot");
+  assert.equal(safeName("~study~.png"), "study.png", "nor one with a ~ at an end");
+  assert.equal(safeName("co\u00adop \u{1f469}\u200d\u{1f3a8}\u007f!.png"), "coop \u{1f469}\u{1f3a8} !.png", "nor one with a character nobody sees");
+  assert.equal(safeName(`${"x".repeat(119)}\u{1f3a8}.png`), `${"x".repeat(119)}.png`, "an emoji isn't cut in two");
   assert.equal(safeName("con.foo.png"), "picture.png", "CON.anything is Windows' own");
   assert.equal(safeName("setup.exe"), "setup exe.jpg", "only a picture's or a video's extension: nothing that waits for approval");
   assert.equal(fileNameFor({ src: "https://example.com/a.webp", name: "page.html" }), "page.html.webp", "a name that isn't a picture's gets the picture's extension");

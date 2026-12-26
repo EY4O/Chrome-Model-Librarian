@@ -150,7 +150,10 @@ async def run(check):
         await click(p, "[data-site='pixiv']")
         await until(lambda: p.js("document.getElementById('siteMsg').textContent"), bool)
         asked, said = await p.js("window.__asked"), await p.js("document.getElementById('siteMsg').textContent")
-        check(asked == [[True, "https://www.pixiv.net/*", "https://i.pximg.net/*"]] and "nothing was turned on" in said and await ticked(p) == [],
+        await p.js("document.getElementById('sites').open = false")
+        seen = await p.js("document.getElementById('siteMsg').getBoundingClientRect().height > 0")  # (asked from the offer above the closed list, it is said there too)
+        await p.js("document.getElementById('sites').open = true")
+        check(seen and asked == [[True, "https://www.pixiv.net/*", "https://i.pximg.net/*"]] and "nothing was turned on" in said and await ticked(p) == [],
               f"ticking Pixiv asks Chrome for Pixiv alone, in the click; told no, it stays off and says so ({asked}, {said!r})")
         await click(p, "#sitesAll")
         asked = await until(lambda: p.js("window.__asked"), lambda a: len(a) > 1)
@@ -186,7 +189,7 @@ async def run(check):
             pws2 = await M.websockets.connect(pops[0]["webSocketDebuggerUrl"], max_size=None)
             p2 = M.CDP(pws2)
             row = await until(lambda: p2.js("document.getElementById('siteHere').hidden ? '' : document.getElementById('siteHere').innerText.replace(/\\s+/g, ' ')"), bool)
-            check("off on X" in row and "Turn it on" in row, f"  the popup offers to turn on the site you're looking at ({row!r})")
+            check("The Save button is off on X" in row and "Turn it on" in row, f"  the popup offers to turn on the site you're looking at ({row!r})")
             await pws2.close()
         else:
             check(False, "  the popup that the toolbar button opens could be looked at")

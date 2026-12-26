@@ -1,4 +1,4 @@
-:root { color-scheme: dark; --bg: #16171c; --bg2: #1d1f25; --border: #2f323b; --fg: #e8e8ea; --dim: #9a9aa3; --blue: #2f7cf6; --ok: #3fb950; --warn: #e3b341; --err: #f0727e; }
+:root { color-scheme: dark; --bg: #16171c; --bg2: #1d1f25; --border: #2f323b; --fg: #e8e8ea; --dim: #9a9aa3; --blue: #2f7cf6; --button: #1f6ae0; --ok: #3fb950; --warn: #e3b341; --err: #f0727e; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; width: 380px; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -16,12 +16,14 @@ h2 { margin: 0; font-size: 13px; }
 .dot.ok { background: var(--ok); } .dot.wait { background: #d29922; }
 .conn { display: flex; flex-direction: column; gap: 6px; }
 .conn .how { margin: 4px 0; color: var(--fg); }
-.conn .how a { color: #8ab4ff; }
-button { border: 0; border-radius: 7px; padding: 6px 12px; background: var(--blue); color: white; font: 600 12px system-ui, sans-serif; cursor: pointer; }
-button:hover { filter: brightness(1.12); }
+.conn a { color: #8ab4ff; }
+button { border: 0; border-radius: 7px; padding: 6px 12px; background: var(--button); color: white; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+button:hover { background: #1a5cc4; }
 button.ghost { background: #2c2f37; color: var(--fg); }
+button.ghost:hover { background: #3a3d46; }
 button.small { padding: 4px 10px; }
 button.link { background: none; color: var(--dim); padding: 0 4px; font-weight: 400; }
+button.link:hover { color: var(--fg); }
 input { flex: 1; background: #0f1014; color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; font: inherit; }
 summary { cursor: pointer; color: var(--dim); }
 details[open] summary { margin-bottom: 6px; }
@@ -43,6 +45,7 @@ input[type=radio], input[type=checkbox] { flex: none; margin: 0; }
 
 /* the picture sites, each turned on by itself */
 #sites { padding: 0; border: 0; margin: 8px 0; }
+#siteMsg:not(:empty) { margin: 8px 0; }
 .here { margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg2); }
 .sites { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; margin: 8px 0; }
 .sites label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }

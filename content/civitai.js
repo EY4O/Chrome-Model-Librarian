@@ -10,14 +10,14 @@
 
   const CSS = `
     :host { all: initial; }
-    .wrap { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8e8ea; }
+    .wrap { color-scheme: dark; position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8e8ea; }
     .pill { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 10px; border-radius: 999px; border: 1px solid #3a3d46;
       background: rgba(22,23,28,.92); color: #e8e8ea; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.35); font: 600 12.5px system-ui, sans-serif; }
     .pill:hover { border-color: #2f7cf6; }
     .pill img, .head img { width: 18px; height: 18px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #777; flex: none; }
     .dot.ok { background: #3fb950; } .dot.wait { background: #d29922; }
-    .panel { width: 360px; max-height: 70vh; overflow: auto; border-radius: 12px; border: 1px solid #3a3d46; background: rgba(22,23,28,.97);
+    .panel { width: 360px; max-width: calc(100vw - 36px); max-height: 70vh; overflow: auto; border-radius: 12px; border: 1px solid #3a3d46; background: rgba(22,23,28,.97);
       box-shadow: 0 12px 32px rgba(0,0,0,.45); }
     .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #2c2f37; font-weight: 600; }
     .head .x { margin-left: auto; background: none; border: 0; color: #9a9aa3; font-size: 18px; cursor: pointer; line-height: 1; }
@@ -30,9 +30,9 @@
     .file { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #2c2f37; border-radius: 9px; background: #191a20; }
     .file .meta { flex: 1; min-width: 0; }
     .file .fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    button.dl { flex: none; border: 0; border-radius: 8px; padding: 6px 12px; background: #2f7cf6; color: white; font: 600 12px system-ui, sans-serif; cursor: pointer; }
-    button.dl:hover { background: #4a8ff8; }
-    button.dl.ghost { background: #2c2f37; color: #e8e8ea; }
+    button.dl { flex: none; border: 0; border-radius: 8px; padding: 6px 12px; background: #1f6ae0; color: white; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+    button.dl:hover { background: #1a5cc4; }
+    button.dl.ghost { background: #2c2f37; color: #e8e8ea; } button.dl.ghost:hover { background: #3a3d46; }
     button.dl.small { padding: 3px 8px; font-size: 11px; }
     select.pick { max-width: 150px; border: 1px solid #2c2f37; border-radius: 7px; padding: 3px 6px; background: #111; color: #e8e8ea; font: 12px system-ui, sans-serif; }
     .link { font-size: 11.5px; text-align: right; }
@@ -45,7 +45,7 @@
     .fit { font-size: 11.5px; margin-top: 3px; }
     .fit.good { color: #7ee2a8; } .fit.slow { color: #e3b341; } .fit.no { color: #f0727e; }
     .file.best { border-color: #2f7cf6; }
-    .tag { display: inline-block; font-size: 10.5px; font-weight: 700; color: #fff; background: #2f7cf6; border-radius: 5px; padding: 0 5px; margin-right: 5px; }
+    .tag { display: inline-block; font-size: 10.5px; font-weight: 700; color: #fff; background: #1f6ae0; border-radius: 5px; padding: 0 5px; margin-right: 5px; }
     .rec { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 9px; background: rgba(47,124,246,.12); border: 1px solid rgba(47,124,246,.45); font-size: 12px; }
     .rec b { color: #fff; }
     .needs { display: flex; flex-direction: column; gap: 5px; padding-top: 4px; border-top: 1px solid #2c2f37; }
@@ -63,7 +63,7 @@
     .choices img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .choices .nometa { position: absolute; inset: auto 0 0 0; font-size: 9.5px; background: rgba(0,0,0,.7); color: #e3b341; }
     .thumb { width: 54px; height: 54px; object-fit: cover; border-radius: 7px; flex: none; }
-    .rec button { margin-left: auto; flex: none; border: 0; border-radius: 7px; padding: 4px 9px; background: #2f7cf6; color: #fff; font: 600 11.5px system-ui, sans-serif; cursor: pointer; }
+    .rec button { margin-left: auto; flex: none; border: 0; border-radius: 7px; padding: 4px 9px; background: #1f6ae0; color: #fff; font: 600 11.5px system-ui, sans-serif; cursor: pointer; }
   `;
 
   const ICON = chrome.runtime.getURL("icons/icon32.png");
@@ -78,7 +78,7 @@
   root.append(style, wrap);
 
   // (the panel's building blocks, the list's keys and which page this is: content/shared.js, which the tests check)
-  const { h, fmtSize, send, planKey, fileState, civitaiPage } = MLShared;
+  const { h, fmtSize, ML_PAGE, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
 
   const s = { page: null, key: null, open: false, info: null, error: null, versionId: null, queue: [], conn: { ok: false }, needs: {},
     recipe: null, imageUrl: null, saved: false, prompto: null, withNeeds: true, later: [], collect: null,
@@ -126,7 +126,7 @@
     else if (it.download && freeLater(it)) right = h("div", { class: "acts" },
       h("button", { class: "dl", title: `Waits in the downloads list and starts by itself after ${day(it.available_at)}`, onclick: () => getItem(it, true) }, `Get it on ${day(it.available_at)}`),
       h("button", { class: "dl ghost", title: "If you've bought it on CivitAI", onclick: () => getItem(it) }, "Try now"));
-    else if (it.download) right = h("button", { class: "dl", onclick: () => getItem(it) }, "Download");
+    else if (it.download) right = h("button", { class: "dl", "aria-label": `Download ${it.name}`, onclick: () => getItem(it) }, "Download");
     else right = h("span", { class: "state dim", title: it.note || "" }, "Not available");
     return h("div", { class: "item" },
       h("div", { class: "meta" },
@@ -144,6 +144,7 @@
     file: "It's in the Gallery's New downloads, with the generation data the file came with.",
     written: "It's in the Gallery's New downloads. The file had no generation data: CivitAI's was written into it.",
     unwritten: "It's in the Gallery's New downloads, without generation data: CivitAI lists some, but this kind of file can't be given it.",
+    unread: "It's in the Gallery's New downloads, as CivitAI has it: it couldn't be read first, so CivitAI's generation data wasn't written into it.",
     video: "It's in the Gallery's New downloads: the video as it was uploaded. CivitAI's generation data can't be written into a video, so the Gallery has only what the file itself carries.",
     none: "It's in the Gallery's New downloads. Neither the file nor CivitAI has generation data for it.",
   };
@@ -214,15 +215,16 @@
       s.page.kind === "post" ? h("button", { class: "dl ghost", onclick: () => loadRecipe(s.page.url) }, "Other images") : null));
     pictureSaid(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
-    if (!s.conn.ok) body.append(h("div", { class: "dim" }, "Downloads wait in the extension and start when ComfyUI is running."));
+    if (!s.conn.ok) body.append(notThere(s.conn));
   }
 
   // ComfyUI isn't running: Model Librarian reads the image when it is. Model Librarian Gallery can take it meanwhile:
   // the picture itself, or its recipe (into the same Recipes) from a note left in Downloads
   function galleryBody(body) {
-    const off = (s.conn.error || "ComfyUI isn't running") + ". Model Librarian reads the image once it answers";
-    if (s.page.kind !== "image") return void body.append(h("div", { class: "dim" }, `${off}, or open one of the post's images to save it or its recipe for Model Librarian Gallery.`));
-    body.append(h("div", { class: "dim" }, `${off}. Model Librarian Gallery can take it now: the picture with its generation data, or only its recipe (with Recipes on in the Gallery's Settings).`),
+    const off = (s.conn.error || "ComfyUI isn't running") + (s.conn.need ? ", and it is what reads the image" : ". Model Librarian reads the image once it answers");
+    const get = s.conn.need ? [" ", h("a", { href: ML_PAGE, target: "_blank", rel: "noopener noreferrer", style: "color:#7fb0ff" }, s.conn.need === "update" ? "Update Model Librarian ↗" : "Get Model Librarian ↗")] : null;
+    if (s.page.kind !== "image") return void body.append(h("div", { class: "dim" }, `${off}, or open one of the post's images to save it or its recipe for Model Librarian Gallery.`, get));
+    body.append(h("div", { class: "dim" }, `${off}. Model Librarian Gallery can take it now: the picture with its generation data, or only its recipe (with Recipes on in the Gallery's Settings).`, get),
       h("div", { class: "acts" }, pictureButton(), h("button", { class: "dl ghost", "data-act": "recipe", disabled: s.leftForGallery === s.page.url, onclick: async () => {
         const x = await send({ type: "galleryRecipe", url: s.page.url, page: location.href });
         if (x && x.error) s.galleryError = x.error; else { s.galleryError = null; s.leftForGallery = s.page.url; }
@@ -324,7 +326,7 @@
         h("button", { class: "dl", title: `Waits in the downloads list and starts by itself after ${day(v.accessUntil)}`, onclick: () => download(v, f, true) }, `Get it on ${day(v.accessUntil)}`),
         h("button", { class: "dl ghost", title: "If you've bought it on CivitAI", onclick: () => download(v, f) }, "Try now"));
     } else if (!st) {
-      right = h("button", { class: "dl", onclick: () => download(v, f) }, "Download");
+      right = h("button", { class: "dl", "aria-label": `Download ${f.name}`, onclick: () => download(v, f) }, "Download");
     } else if (st.status === "scheduled") {
       right = h("div", { class: "state q", title: st.why || "" }, `⏰ ${day(st.notBefore)}`,
         h("div", null, h("button", { class: "dl ghost", style: "padding:2px 8px;margin-top:3px", onclick: () => send({ type: "retry", key: st.key }) }, "Try now")));
@@ -382,7 +384,7 @@
       else if (item && item.status === "queued") right = h("span", { class: "state q" }, s.conn.ok ? "Sending…" : "Queued");
       else if (c.have || (item && ["done", "have"].includes(item.status))) right = h("span", { class: "state ok", title: c.have || "" }, "✓ In your library");
       else if (item && item.status === "error") right = h("button", { class: "dl ghost", title: item.error || "", onclick: () => send({ type: "retry", key: item.key }) }, "Retry");
-      else right = h("button", { class: "dl", onclick: () => getCompanion(v, n.file, c) }, "Download");
+      else right = h("button", { class: "dl", "aria-label": `Download ${c.name}`, onclick: () => getCompanion(v, n.file, c) }, "Download");
       return h("div", { class: "row" },
         h("div", { class: "nm", title: `${c.folder}/${c.name}${c.alt ? `\nYou have ${c.alt}, the same model in another precision` : ""}` },
           h("span", { class: "dim" }, c.folder === "vae" ? "VAE " : c.folder === "clip_vision" ? "CLIP vision " : "Text encoder "), c.name,
@@ -445,6 +447,14 @@
   root.addEventListener("click", () => { pressed = 0; }, true);  // (before the button's own answer to it, which draws at once)
   for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => setTimeout(() => { pressed = 0; }), true);
   const pressing = () => Date.now() - pressed < 2000;
+  // Escape closes the panel, and leaves the focus on the button that opens it
+  root.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !s.open || e.target.tagName === "SELECT") return;
+    e.stopPropagation();
+    s.open = false;
+    render();
+    wrap.querySelector(".pill")?.focus({ preventScroll: true });
+  });
   function place(panel) {
     const list = focusedList();
     const twin = list && list.dataset.list ? panel.querySelector(`select[data-list="${list.dataset.list}"]`) : null;
@@ -489,7 +499,7 @@
       const m = s.info.model;
       const v = m.versions.find((x) => x.id === s.versionId) || m.versions[0];
       body.append(h("div", { class: "name" }, m.name), h("div", { class: "dim" }, [m.type, m.creator && `by ${m.creator}`].filter(Boolean).join(" · ")));
-      if (!m.downloadable) body.append(h("div", { class: "warn" }, `A ${m.type || "file of this kind"} isn't a model ComfyUI loads, so Model Librarian doesn't download it.`));
+      if (!m.downloadable) body.append(h("div", { class: "warn" }, `ComfyUI doesn't load this kind of file${m.type ? ` (${m.type})` : ""} as a model, so Model Librarian doesn't download it.`));
       else if (!v) body.append(h("div", { class: "dim" }, "This model has no versions to download."));
       else {
         const rec = s.info.rec;
@@ -519,15 +529,15 @@
         const needs = needsSection(v);
         if (needs) body.append(needs);
         if (s.info.needsUpdate) body.append(h("div", { class: "dim" }, "Update Model Librarian to 1.12.0 or newer to see which file suits your PC."));
-        else if (!s.conn.ok) body.append(h("div", { class: "dim" }, "With ComfyUI running, the panel also shows which file suits your PC."));
-        if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension until then.`));
+        else if (!s.conn.ok && !s.conn.need) body.append(h("div", { class: "dim" }, "With ComfyUI running, the panel also shows which file suits your PC."));
+        if (!s.conn.ok) body.append(notThere(s.conn));
         else if (s.conn.civitaiKey === false) body.append(h("div", { class: "dim" }, "Tip: some models need your CivitAI key, set in Model Librarian's Settings."));
       }
       if (s.error) body.append(h("div", { class: "err" }, s.error));
     }
     const panel = h("div", { class: "panel" },
       h("div", { class: "head" }, h("img", { src: ICON, alt: "" }), "Model Librarian", dot, isModel ? laterButton() : null,
-        h("button", { class: "x", style: isModel ? "margin-left:4px" : "", title: "Close", onclick: () => { s.open = false; render(); } }, "×")),
+        h("button", { class: "x", style: isModel ? "margin-left:4px" : "", title: "Close", "aria-label": "Close", onclick: () => { s.open = false; render(); } }, "×")),
       body);
     place(panel);
     panel.scrollTop = top;
@@ -569,7 +579,7 @@
     if (ch.conn) {
       const was = s.conn.ok;
       s.conn = ch.conn.newValue || { ok: false };
-      if (!was && s.conn.ok && s.page && s.page.kind === "model" && s.info) { s.needs = {}; loadModel(); } // connected now: library status, fit, companions
+      if (!was && s.conn.ok && s.page && s.page.kind === "model") { s.needs = {}; loadModel(); } // connected now: library status, fit, companions (or the page's first answer, if there was none)
       if (!was && s.conn.ok && s.page && s.page.kind !== "model" && s.open && !s.recipe) loadRecipe(s.imageUrl || s.page.url);
       if (!was && s.conn.ok) { askedAt.clear(); badgesSoon(0); }  // (and which of the page's cards you have)
     }
@@ -605,13 +615,18 @@
     const waiting = running && job !== s.collect;
     const start = (what, items) => send({ type: "getModels", host: s.page.host, page: location.pathname, what, items })
       .then((r) => { if (r && r.error) { s.error = r.error; render(); } });
-    const updates = cards.filter(([id]) => (known.get(id) || {}).status === "update");
-    if (missing.length && !running) {
-      body.append(h("button", { class: "dl", onclick: () => start("models", missing.map(([id]) => ({ id }))) }, `Get all ${missing.length} missing (best file for your PC)`));
+    const coming = (v) => !!v && s.queue.some((x) => x.versionId === v && !["error", "cancelled"].includes(x.status));
+    const updates = cards.filter(([id]) => { const k = known.get(id) || {}; return k.status === "update" && !coming((k.update || {}).version_id); });
+    // (not the ones asked for already: a second click gets what a first one left, not the same ones again)
+    const left = collectLeft(missing.map(([id]) => id), s.queue, job && job.what !== "updates" ? job.results : []);
+    const best = "(best file for your PC)";
+    if (left.length && !running) {
+      body.append(h("button", { class: "dl", onclick: () => start("models", left.slice(0, COLLECT_MOST).map((id) => ({ id }))) },
+        left.length === 1 ? `Get the missing model ${best}` : left.length > COLLECT_MOST ? `Get the first ${COLLECT_MOST} of ${left.length} missing ${best}` : `Get all ${left.length} missing ${best}`));
     }
     if (updates.length && !running) {
-      body.append(h("button", { class: "dl ghost", onclick: () => start("updates", updates.map(([id]) => ({ id, versionId: (known.get(id).update || {}).version_id || null }))) },
-        `Get all ${updates.length} update${updates.length === 1 ? "" : "s"}`));
+      body.append(h("button", { class: "dl ghost", onclick: () => start("updates", updates.slice(0, COLLECT_MOST).map(([id]) => ({ id, versionId: (known.get(id).update || {}).version_id || null }))) },
+        updates.length === 1 ? "Get the update" : updates.length > COLLECT_MOST ? `Get the first ${COLLECT_MOST} of ${updates.length} updates` : `Get all ${updates.length} updates`));
     }
     if (job) {
       const res = job.results || [];
@@ -640,7 +655,7 @@
     const m = s.info && s.info.model;
     if (!m) return null;
     const on = s.later.some((x) => x.modelId === m.id);
-    return h("button", { class: "x", style: "margin-left:auto;font-size:15px", title: on ? "Saved for later (click to remove)" : "Save for later",
+    return h("button", { class: "x", style: "margin-left:auto;font-size:15px", title: on ? "Saved for later (click to remove)" : "Save for later", "aria-label": "Save for later", "aria-pressed": String(on),
       onclick: () => send({ type: "saveForLater", remove: on, entry: { modelId: m.id, name: m.name, type: m.type, url: `https://${s.page.host}/models/${m.id}` } }) }, on ? "★" : "☆");
   }
 
@@ -680,7 +695,8 @@
     const cards = [...document.querySelectorAll(CARD)].filter((a) => a.querySelector("img, video") && !a.closest("#model-librarian-ext"));
     const idOf = (a) => { const m = a.getAttribute("href").match(/\/models\/(\d+)/); return m ? m[1] : null; };
     const now = Date.now();
-    const fresh = [...new Set(cards.map(idOf).filter((id) => id && !(known.get(id)?.at > now - 120000) && !(askedAt.get(id) > now - 15000)))]; // asked again after 2 min
+    const fresh = [...new Set(cards.map(idOf).filter((id) => id && !(known.get(id)?.at > now - 120000) && !(askedAt.get(id) > now - 15000)))] // asked again after 2 min
+      .sort((a, b) => known.has(a) - known.has(b));  // (the ones with no answer yet first: on a long page they'd wait behind the old ones)
     if (fresh.length) {
       asking = true;
       const batch = fresh.slice(0, 100);

@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import "../content/shared.js";
 import * as Q from "../lib/queue.js";
 import { fmtSize } from "../lib/civitai.js";
+import { ML_PAGE } from "../lib/comfy.js";
+import { collectItems } from "../lib/asks.js";
 import { SITES, scriptsOf } from "../lib/sites.js";
 
 const S = globalThis.MLShared;
@@ -21,12 +23,41 @@ test("every script that uses the shared code is given it first", () => {
   for (const m of src("background.js").matchAll(/files: \[([^\]]*)\]/g)) {
     for (const f of m[1].split(",").map((x) => x.trim().replace(/^"|"$/g, "")).filter(Boolean)) assert.ok(!/\bMLShared\b/.test(src(f)), f);
   }
+  assert.equal(S.ML_PAGE, ML_PAGE, "Model Librarian's address, as the popup has it");
   // and what each takes from it is there
   for (const f of ["content/civitai.js", "content/sites.js", "content/gallery.js"]) {
     const m = src(f).match(/const \{([^}]+)\} = MLShared;/);
     assert.ok(m, f);
-    for (const name of m[1].split(",").map((x) => x.split(":")[0].trim())) assert.equal(typeof S[name] === "function" || typeof S[name] === "object", true, `${f}: ${name}`);
+    for (const name of m[1].split(",").map((x) => x.split(":")[0].trim())) assert.notEqual(typeof S[name], "undefined", `${f}: ${name}`);
   }
+});
+
+test("two files with one name for one folder: only one can be on its way", () => {
+  const at = (path) => `https://huggingface.co/a/b/blob/main/${path}`;
+  const one = { kind: "url", url: at("text_encoder/model.safetensors"), folder: "text_encoders", status: "queued" };
+  const cases = [
+    [at("text_encoder_2/model.safetensors"), "text_encoders", true], [at("text_encoder_2/Model.safetensors?download=true"), "text_encoders", true, "Windows takes them for one name"],
+    [at("text_encoder_2/model.safetensors"), "clip_vision", false], [at("text_encoder/model.safetensors"), "text_encoders", false, "the file itself"],
+    [at("text_encoder_2/other.safetensors"), "text_encoders", false], [at("%E0%A4%A/model.safetensors"), "text_encoders", true, "an address that can't be read whole"],
+  ];
+  for (const [url, folder, want, why] of cases) {
+    assert.equal(!!Q.nameTaken([one], { kind: "url", url, folder }), want, why || url);
+    assert.equal(!!S.nameTaken([one], url, folder), want, `the panel says the same: ${why || url}`);
+  }
+  for (const status of ["done", "have", "error", "cancelled"]) assert.equal(S.nameTaken([{ ...one, status }], cases[0][0], "text_encoders"), null, status);
+  assert.equal(Q.nameTaken([one], { kind: "url", url: cases[0][0], folder: "text_encoders" }, ["downloading"]), null, "only what is really on its way, when that is asked");
+  assert.equal(Q.nameTaken([one], { versionId: 1 }), null);
+  // a diffusers repository's folders are a pipeline's parts
+  for (const [path, folder] of [["text_encoder/model.safetensors", "text_encoders"], ["text_encoder_3/model-00001-of-00002.safetensors", "text_encoders"], ["transformer/diffusion_pytorch_model.safetensors", "diffusion_models"],
+    ["image_encoder/model.safetensors", "clip_vision"], ["vae/diffusion_pytorch_model.safetensors", "vae"], ["unet/diffusion_pytorch_model.safetensors", "diffusion_models"]]) assert.equal(S.guessFolder(path), folder, path);
+});
+
+test("what of a collection is still to ask for", () => {
+  const list = [{ pageUrl: "https://civitai.com/models/1?modelVersionId=2", status: "queued" }, { pageUrl: "https://civitai.com/models/2", status: "error" }, { pageUrl: "https://huggingface.co/a/b", status: "queued" }, { status: "queued" }];
+  assert.deepEqual(S.collectLeft(["1", "2", "3", "4", "5", "12"], list, [{ id: "3", skip: "nothing to download" }, { id: 4, have: true }, { id: "5", error: "no answer" }]), ["2", "5", "12"]);
+  assert.deepEqual(S.collectLeft(["1"], [], undefined), ["1"]);
+  // as many are asked for in one go as the service worker takes
+  assert.equal(collectItems(Array.from({ length: 999 }, (_, i) => ({ id: i + 1 }))).length, S.COLLECT_MOST);
 });
 
 test("CivitAI pages the panel has something for, on every CivitAI host", () => {

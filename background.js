@@ -160,13 +160,24 @@ async function runCollect() {
   }
 }
 
+const sameNameError = (item) => `Another file named ${Q.urlName(item.url)} is on its way into ${item.folder}. Pick another folder for this one, or rename the first when it's there.`;
+// Model Librarian says "have" to a file whose name is taken in that folder, whatever the file is. Is it only the name? (The
+// SHA256 HuggingFace lists isn't one of the library's: another file, or one it hasn't read yet.)
+async function onlyTheName(base, r) {
+  const sha = String((r && r.status === "have" && r.sha256) || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha)) return false;
+  const a = await comfy.api(base, "/ext/lookup", { method: "POST", body: { hashes: [sha] } }).catch(() => null);
+  return !!(a && a.hashes) && (a.hashes[sha] || {}).status !== "have";
+}
+
 async function pumpOnce() {
   await setupRules();
   chrome.storage.local.get({ collect: null }).then(({ collect }) => { if (Q.collectBusy(collect) || (collect && (collect.next || []).length)) runCollect(); });
   await withQueue((q) => ({ queue: Q.prune(Q.wake(q)) })); // paid / early access ones whose day has come; old finished ones go
   const { settings, queue } = await load();
   const conn = await comfy.detect(settings.base);
-  const { conn: prev } = await chrome.storage.local.get({ conn: {} });
+  const { conn: prev, met } = await chrome.storage.local.get({ conn: {}, met: false });
+  if (conn.ok && !met) await chrome.storage.local.set({ met: true });  // (Model Librarian has answered once: the popup needn't introduce it)
   const { checked, ...prevSame } = prev || {};
   if (JSON.stringify(prevSame) !== JSON.stringify(conn)) await chrome.storage.local.set({ conn: { ...conn, checked: Date.now() } });
   if (!conn.ok) return;
@@ -174,7 +185,12 @@ async function pumpOnce() {
     let res;
     try {
       if (item.kind === "url") {
-        res = await comfy.api(conn.base, "/ext/download-url", { method: "POST", body: { url: item.url, folder: item.folder } });
+        const taken = Q.nameTaken((await load()).queue, item, ["downloading"]);
+        if (taken) res = { error: sameNameError(item) };
+        else {
+          res = await comfy.api(conn.base, "/ext/download-url", { method: "POST", body: { url: item.url, folder: item.folder } });
+          if (await onlyTheName(conn.base, res)) res = { error: `${item.folder} already has a file named ${Q.urlName(item.url)}, which may be this very file: Model Librarian hasn't read it yet, so it can't tell. If it isn't, pick another folder for this one.` };
+        }
       } else if (item.kind === "plan") { // planned by Model Librarian's recipe reader: its regular download
         const r = await comfy.api(conn.base, "/download", { method: "POST", body: { ...item.download, auto_place: item.download.folder === "checkpoints" } });
         res = { status: "started", job: r.job, dest: r.job && r.job.dest };
@@ -359,7 +375,7 @@ async function hold(url, how = {}) {  // how: {read, parameters} for a picture t
   // (a big picture, or an animation being made one file, takes a while: a call to Chrome now and then keeps this worker alive for the answer)
   const awake = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000);
   const r = await chrome.runtime.sendMessage({ target: "offscreen", type: "hold", url, ...how }).finally(() => clearInterval(awake));
-  if (!r || r.error) throw new Error(r && r.error ? `Couldn't get it: ${r.error}` : "Couldn't get it");
+  if (!r || r.error) throw Object.assign(new Error(r && r.error ? `Couldn't get it: ${r.error}` : "Couldn't get it"), { direct: !!(r && r.direct) });
   return r;
 }
 
@@ -448,10 +464,15 @@ async function offerCharacters(tabId, list) {
 let tracked = 0;  // such saves under way in this worker
 const popupOpen = async () => (await chrome.runtime.getContexts({ contextTypes: ["POPUP", "TAB"] }).catch(() => []))
   .some((c) => String(c.documentUrl || "").startsWith(chrome.runtime.getURL("popup.html")));
+const pageSaved = (id, done) => chrome.notifications?.create(`ml-gallery-page-${id}`, { type: "basic", iconUrl: "icons/icon128.png",
+  title: done.saved ? "Saved for Model Librarian Gallery" : "Didn't save", message: saveStatus(done), priority: done.failed || done.stopped ? 1 : 0 });
 // (one the browser stopped this worker in the middle of: said so, not left as saving for ever)
-chrome.storage.local.get({ gsave: null }).then(({ gsave }) => {
-  if (gsave && !gsave.done && !tracked) chrome.storage.local.set({ gsave: { ...gsave, done: true, stopped: true, ended: Date.now() } });
-});
+chrome.storage.local.get({ gsave: null }).then(async ({ gsave }) => {
+  if (!gsave || gsave.done || tracked) return;
+  const done = { ...gsave, done: true, stopped: true, ended: Date.now() };
+  await chrome.storage.local.set({ gsave: done });
+  if (!(await popupOpen())) pageSaved(gsave.id, done);
+}).catch(() => {});
 
 async function gallerySave(items, tabId, track = false) {
   const list = (Array.isArray(items) ? items : []).filter((it) => it && /^https?:\/\//.test(String(it.src || ""))).slice(0, 200).map((it) => ({ ...it }));
@@ -472,10 +493,7 @@ async function gallerySave(items, tabId, track = false) {
   const done = { id, total: list.length, at: list.length, saved: r.saved, failed: r.failed.length, bare: r.bare || 0, error: r.failed.length ? r.failed[0].error : r.error,
     done: true, ended: Date.now() };
   await tell(done);
-  if (!(await popupOpen())) {
-    chrome.notifications?.create(`ml-gallery-page-${id}`, { type: "basic", iconUrl: "icons/icon128.png",
-      title: r.saved ? "Saved for Model Librarian Gallery" : "Didn't save", message: saveStatus(done), priority: r.failed.length ? 1 : 0 });
-  }
+  if (!(await popupOpen())) pageSaved(id, done);
   return r;
 }
 
@@ -488,7 +506,7 @@ async function saveList(list, tabId, step = null) {
   let saved = 0, bare = 0;  // (bare: saved without the note beside it)
   // gen: what became of each one's generation data, for a CivitAI picture ("file": it came with its own; "written":
   // CivitAI's was written into it; "unwritten": CivitAI lists some, which this kind of file can't be given; "video":
-  // a video, saved as it was uploaded; "none")
+  // a video, saved as it was uploaded; "unread": it couldn't be read first, so it was saved as CivitAI has it; "none")
   const failed = [], gen = [];
   try {
     for (const [i, raw] of list.entries()) {
@@ -505,16 +523,20 @@ async function saveList(list, tabId, step = null) {
         }
         else if (CIVITAI_FILE.test(it.src)) {
           // (CivitAI: read first. Its address says .jpeg whatever the file is, and a file with no generation data of
-          // its own is given CivitAI's. Its picture server lets any site read it: no permission is needed for that.)
-          const r = await hold(it.src, { read: true, parameters: it.parameters || "" });
-          const kind = r.video ? Object.keys(MIME).find((k) => MIME[k] === r.video) || "mp4" : null;
-          held = r.url || null;  // (a video isn't read, it may be very big: it is downloaded as it was uploaded)
-          name = withExt(name, kind ? EXT[kind] : r.ext);
-          gen[i] = kind ? "video" : r.had ? "file" : r.wrote ? "written" : it.parameters ? "unwritten" : "none";
+          // its own is given CivitAI's. Its picture server lets any site read it: no permission is needed for that. One that
+          // can't be read, or is too big for it, is downloaded as it is: a picture without its data beats none.)
+          const r = await hold(it.src, { read: true, parameters: it.parameters || "" }).catch((e) => { if (e.direct) return null; throw e; });
+          const kind = r && r.video ? Object.keys(MIME).find((k) => MIME[k] === r.video) || "mp4" : null;
+          held = (r && r.url) || null;  // (a video isn't read, it may be very big: it is downloaded as it was uploaded)
+          if (r) name = withExt(name, kind ? EXT[kind] : r.ext);
+          gen[i] = !r ? "unread" : kind ? "video" : r.had ? "file" : r.wrote ? "written" : it.parameters ? "unwritten" : "none";
         }
         const release = () => { if (held) chrome.runtime.sendMessage({ target: "offscreen", type: "release", url: held }).catch(() => {}); };
-        const id = await chrome.downloads.download({ url: held || it.src, filename: `${FOLDER}/${name}`,
-          conflictAction: "uniquify", saveAs: false }).catch((e) => { release(); throw e; });
+        const put = (as) => chrome.downloads.download({ url: held || it.src, filename: `${FOLDER}/${as}`, conflictAction: "uniquify", saveAs: false });
+        const id = await put(name).catch((e) => {  // (a name Chrome won't have, for a reason not known here: a plain one)
+          if (!/filename/i.test(e.message)) throw e;
+          return put(`picture${(name.match(/\.\w+$/) || [".jpg"])[0]}`);
+        }).catch((e) => { release(); throw e; });
         const d = await downloaded(id).finally(release);
         const base = d.filename.split(/[\\/]/).pop();
         chrome.downloads.erase({ id }).catch(() => {});  // (out of Chrome's list: it's the Gallery's now)
@@ -772,7 +794,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case "urlPlan":
         if (queueable({ kind: "url", url: msg.url, folder: msg.folder })) return { error: "Only a file on huggingface.co" };
-        return withComfy((base) => comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true } }));
+        return withComfy(async (base) => {
+          const r = await comfy.api(base, "/ext/download-url", { method: "POST", body: { url: msg.url, folder: msg.folder, dry_run: true } });
+          return (await onlyTheName(base, r)) ? { ...r, status: "taken" } : r;
+        });
       case "hfHave": { // which of a HuggingFace repository's files are in the library already, by the SHA256 listed for each
         const hashes = shaList(msg.hashes);
         if (!hashes.length) return { hashes: {} };
@@ -780,7 +805,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case "civarchive": return withComfy((base) => comfy.api(base, "/ext/civarchive", { method: "POST", body: { sha256: msg.sha256 }, timeout: 45000 }));
       case "enqueue": {
-        const out = await withQueue((q) => Q.enqueue(q, { ...msg.item, pageUrl: httpsOnly(msg.item.pageUrl) }));  // (the popup shows it as a link)
+        const out = await withQueue((q) => (Q.nameTaken(q, msg.item) ? { error: sameNameError(msg.item) }
+          : Q.enqueue(q, { ...msg.item, pageUrl: httpsOnly(msg.item.pageUrl) })));  // (the popup shows it as a link)
+        if (out.error) return out;
         pump();
         return { ok: true, item: out.item, added: out.added };
       }
@@ -1002,7 +1029,10 @@ chrome.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
   setupRules();
   setupMenu();
   pump();
-  if (reason === "update") sayWhatWentOff(previousVersion).catch(() => {});
+  if (reason === "update") {
+    sayWhatWentOff(previousVersion).catch(() => {});
+    sitesTurnedOn(SITES).catch(() => {});  // (the buttons on pages already open are the old version's, and can't save any more: they get this one's)
+  }
 });
 chrome.runtime.onStartup.addListener(() => { setupRules(); setupMenu(); pump(); });
 chrome.alarms.create("pump", { periodInMinutes: 0.5 });

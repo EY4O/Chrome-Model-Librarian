@@ -5,7 +5,12 @@ What each version of the extension added, fixed and changed. The rest of the sui
 - **0.14** — Picture sites, one by one
   - Installing asks for access to fewer sites: turn on each picture site you want in the popup
   - Right-click and Save from this page work on the others too, except Pixiv
-  - Fixed: A click on a panel's button is no longer lost now and then
+  - Fixed: A click on a panel's or the popup's button is no longer lost now and then
+  - Fixed: Two HuggingFace files with the same name are no longer taken for one another
+  - Fixed: A collection of more than 200 models can be queued to its end
+  - Fixed: A picture no longer waits for ever on a site that stops answering, and names with emoji are saved
+  - Fixed: The Save button works on in the tabs that were open during an update
+  - The popup says what Model Librarian is and where to get it before you have it
 - **0.13** — Videos and animations
   - Saves videos from the boorus, DeviantArt, Pawchive and CivitAI, and GIFs from X
   - Saves a Pixiv animation as one animated picture

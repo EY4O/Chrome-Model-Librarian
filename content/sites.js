@@ -11,21 +11,21 @@
 
   const CSS = `
     :host { all: initial; }
-    .wrap { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8e8ea; }
+    .wrap { color-scheme: dark; position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8e8ea; }
     .pill { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 10px; border-radius: 999px; border: 1px solid #3a3d46;
       background: rgba(22,23,28,.92); color: #e8e8ea; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.35); font: 600 12.5px system-ui, sans-serif; }
     .pill:hover { border-color: #2f7cf6; }
     img.ic { width: 18px; height: 18px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #777; flex: none; }
     .dot.ok { background: #3fb950; } .dot.wait { background: #d29922; }
-    .panel { width: 380px; max-height: 70vh; overflow: auto; border-radius: 12px; border: 1px solid #3a3d46; background: rgba(22,23,28,.97); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+    .panel { width: 380px; max-width: calc(100vw - 36px); max-height: 70vh; overflow: auto; border-radius: 12px; border: 1px solid #3a3d46; background: rgba(22,23,28,.97); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
     .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #2c2f37; font-weight: 600; }
     .head .x { margin-left: auto; background: none; border: 0; color: #9a9aa3; font-size: 18px; cursor: pointer; }
     .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
     .dim { color: #9a9aa3; font-size: 12px; } .warn { color: #e3b341; font-size: 12px; } .err { color: #f0727e; font-size: 12px; } .ok { color: #3fb950; }
     .item { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #2c2f37; border-radius: 9px; background: #191a20; }
     .item .meta { flex: 1; min-width: 0; } .fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-    button.dl { flex: none; border: 0; border-radius: 8px; padding: 6px 12px; background: #2f7cf6; color: white; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+    button.dl { flex: none; border: 0; border-radius: 8px; padding: 6px 12px; background: #1f6ae0; color: white; font: 600 12px system-ui, sans-serif; cursor: pointer; }
     button.dl.ghost { background: #2c2f37; color: #e8e8ea; }
     a.lnk { color: #7fb0ff; font-size: 12px; }
     select { background: #111216; color: #e8e8ea; border: 1px solid #3a3d46; border-radius: 7px; padding: 4px 6px; font: inherit; }
@@ -44,7 +44,7 @@
 
   // (the panel's building blocks and the list's keys: content/shared.js, which the tests check)
   // (and what a HuggingFace address is, a file's folder guessed from its name, and reading HuggingFace's file list)
-  const { h, fmtSize, send, planKey, urlKey: keyOfUrl, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
+  const { h, fmtSize, notThere, send, planKey, urlKey: keyOfUrl, nameTaken, FOLDERS, guessFolder, hfPage, hfTreeUrl, hfFileUrl, hfModelFiles, hfNext } = MLShared;
 
   // repo: a repository's file list ({loading} | {files, more} | {error, none}); folders: the folder picked for a file of
   // it (by its path), where it isn't the guess; have: its files that are in the library already, by SHA256
@@ -73,6 +73,10 @@
     return fallback;
   };
 
+  // a file put in the download list; one it doesn't take is said (its name is taken in that folder)
+  const enqueue = (item) => send({ type: "enqueue", item }).then((r) => { s.error = (r && r.error) || null; render(); });
+  const TAKEN = "Name taken";
+
   // ---------------------------------------------------------------- HuggingFace
   async function planHf() {
     const p = s.page;
@@ -90,7 +94,10 @@
       h("div", { class: "meta" }, h("div", { class: "fn", title: p.path }, p.name), h("div", { class: "dim" }, p.repo, plan.size ? ` · ${fmtSize(plan.size)}` : ""),
         plan.error && !plan.offline ? h("div", { class: "err" }, plan.error) : null),  // (ComfyUI not running: said once, above)
       stateLabel(q, plan.status === "have" ? h("span", { class: "state ok" }, "✓ In your library")
-        : h("button", { class: "dl", onclick: () => send({ type: "enqueue", item: { kind: "url", url: p.url, folder: s.folder, title: `${p.repo}: ${p.name}`, file: p.name, size: plan.size || null, pageUrl: p.url } }) }, "Download"))));
+        : plan.status === "taken" || nameTaken(s.queue, p.url, s.folder) ? h("span", { class: "state q" }, TAKEN)
+        : h("button", { class: "dl", "aria-label": `Download ${p.name}`, onclick: () => enqueue({ kind: "url", url: p.url, folder: s.folder, title: `${p.repo}: ${p.name}`, file: p.name, size: plan.size || null, pageUrl: p.url }) }, "Download"))));
+    if (!q && plan.status === "taken") body.append(h("div", { class: "warn" }, `${s.folder} already has a file named ${p.name}, which may be this very file: Model Librarian hasn't read it yet, so it can't tell. If it isn't, pick another folder.`));
+    else if (!q && nameTaken(s.queue, p.url, s.folder)) body.append(h("div", { class: "warn" }, `Another file named ${p.name} is on its way into ${s.folder}. Pick another folder for this one.`));
     body.append(h("div", { class: "row", style: "display:flex;align-items:center;gap:8px" }, h("span", { class: "dim" }, "Into"),
       h("select", { "data-list": "folder", "aria-label": "Folder in ComfyUI's models", onchange: (e) => { s.folder = e.target.value; planHf(); } }, FOLDERS.map((f) => h("option", { value: f, selected: f === s.folder }, f))),
       h("span", { class: "dim" }, `/${p.name}`)));
@@ -153,16 +160,20 @@
       const url = hfFileUrl(p.repo, p.rev, f.path);
       const q = s.queue.find((x) => x.key === keyOfUrl(url, folder));
       const mine = f.sha ? s.have[f.sha] : null;
+      const taken = !q && !mine && nameTaken(s.queue, url, folder);  // (another of the repository's files with this name, into this folder)
       const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/") + 1) : "";
       body.append(h("div", { class: "item col" },
         h("div", { class: "line" }, h("div", { class: "fn", title: f.path }, f.name),
           stateLabel(q, mine ? h("span", { class: "state ok", title: mine.folder && mine.rel ? `${mine.folder}/${mine.rel}` : "" }, "✓ In your library")
-            : h("button", { class: "dl", onclick: () => send({ type: "enqueue", item: { kind: "url", url, folder, title: `${p.repo}: ${f.name}`, file: f.name, size: f.size || null, pageUrl: url } }) }, "Download"))),
+            : taken ? h("span", { class: "state q" }, TAKEN)
+            : h("button", { class: "dl", "aria-label": `Download ${f.path || f.name}`, onclick: () => enqueue({ kind: "url", url, folder, title: `${p.repo}: ${f.name}`, file: f.name, size: f.size || null, pageUrl: url }) }, "Download"))),
         // (the size first: it's the folder that is cut short when the line is too long)
         mine ? h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", mine.folder && mine.rel ? `yours is ${mine.folder}/${mine.rel}` : ""].filter(Boolean).join(" · ")))
           : h("div", { class: "line dim" }, h("span", { class: "where", title: f.path }, [f.size ? fmtSize(f.size) : "", dir].filter(Boolean).join(" · ")), "Into",
             h("select", { "data-list": `folder-${i}`, "aria-label": `Folder in ComfyUI's models for ${f.name}`, onchange: (e) => { s.folders[f.path] = e.target.value; render(); } },
-              FOLDERS.map((x) => h("option", { value: x, selected: x === folder }, x))))));
+              FOLDERS.map((x) => h("option", { value: x, selected: x === folder }, x)))),
+        taken ? h("div", { class: "warn" }, `Another ${f.name} is on its way into ${folder}. Pick another folder for this one.`) : null,
+        q && q.status === "error" ? h("div", { class: "err" }, q.error) : null));
     });
     if (r.files.length > shown.length || r.more) body.append(h("div", { class: "dim" }, "There are more than are listed here: open a file's own page to get one of the others."));
     body.append(h("div", { class: "dim" }, "Each folder is a guess from the file's path and name: change it if it's wrong. The SHA256 HuggingFace lists is checked."));
@@ -254,6 +265,14 @@
   root.addEventListener("click", () => { pressed = 0; }, true);  // (before the button's own answer to it, which draws at once)
   for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => setTimeout(() => { pressed = 0; }), true);
   const pressing = () => Date.now() - pressed < 2000;
+  // Escape closes the panel, and leaves the focus on the button that opens it
+  root.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !s.open || e.target.tagName === "SELECT") return;
+    e.stopPropagation();
+    s.open = false;
+    render();
+    wrap.querySelector(".pill")?.focus({ preventScroll: true });
+  });
   function place(panel) {
     const list = focusedList();
     const twin = list && list.dataset.list ? panel.querySelector(`select[data-list="${list.dataset.list}"]`) : null;
@@ -287,11 +306,11 @@
       return;
     }
     const body = h("div", { class: "body" });
-    if (!s.conn.ok) body.append(h("div", { class: "dim" }, `${s.conn.error || "ComfyUI isn't running"}. Downloads wait in the extension until then.`));
+    if (!s.conn.ok) body.append(notThere(s.conn));
     if (s.page.site === "hf") hfBody(body); else if (s.page.site === "hfrepo") repoBody(body); else caBody(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
     const panel = h("div", { class: "panel" }, h("div", { class: "head" }, h("img", { class: "ic", src: ICON, alt: "" }), "Model Librarian", dot,
-      h("button", { class: "x", title: "Close", onclick: () => { s.open = false; render(); } }, "×")), body);
+      h("button", { class: "x", title: "Close", "aria-label": "Close", onclick: () => { s.open = false; render(); } }, "×")), body);
     place(panel);
     panel.scrollTop = top;
     drawn = s.key;
