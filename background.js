@@ -701,6 +701,16 @@ async function recipeForGallery(msg) {
   return { ok: true };
 }
 
+// a CivitAI image's recipe, opened in ComfyUI (Model Librarian 1.29.0+): every open ComfyUI page is told, the first one
+// takes it, and nothing is queued there. clients: how many pages were told; with none, nothing opened
+async function openRecipe(msg) {
+  const image = civitaiImage(msg.url);
+  if (!image || !msg.recipe || typeof msg.recipe !== "object" || Array.isArray(msg.recipe)) return { error: "Only a CivitAI image's recipe can be opened from here" };
+  const r = await withComfy((base) => comfy.api(base, "/gallery/open", { method: "POST", body: { recipe: msg.recipe, name: `CivitAI image ${image.split("/").pop()}`, from: "civitai" } }));
+  if (r && r.status === 404) return { error: "Update Model Librarian to 1.29.0 or newer to open a recipe from here" };
+  return r && r.error ? r : { clients: Number(r && r.clients) || 0 };
+}
+
 async function charSave(msg) {
   const post = msg.post || {};
   const where = B.postOf(String(post.url || ""));
@@ -756,6 +766,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "companions": return companions(msg.baseModel, msg.fileName);
       case "recipe": return withComfy((base) => comfy.api(base, "/recipe/analyze", { method: "POST", body: { url: msg.url }, timeout: 60000 }));
       case "saveRecipe": return withComfy((base) => comfy.api(base, "/recipes", { method: "POST", body: { recipe: msg.recipe, thumb: msg.thumb } }));
+      case "openRecipe": return openRecipe(msg);
       case "galleryRecipe": return recipeForGallery(msg);
       case "galleryImage": return civitaiSave(msg, fromPage ? sender.tab && sender.tab.id : msg.tabId);
       case "promptoStatus": return withComfy(async (base) => {

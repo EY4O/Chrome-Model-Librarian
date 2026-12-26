@@ -78,10 +78,11 @@
   root.append(style, wrap);
 
   // (the panel's building blocks, the list's keys and which page this is: content/shared.js, which the tests check)
-  const { h, fmtSize, ML_PAGE, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
+  const { h, fmtSize, ML_PAGE, atLeast, notThere, send, planKey, fileState, civitaiPage, COLLECT_MOST, collectLeft } = MLShared;
 
   const s = { page: null, key: null, open: false, info: null, error: null, versionId: null, queue: [], conn: { ok: false }, needs: {},
-    recipe: null, imageUrl: null, saved: false, prompto: null, withNeeds: true, later: [], collect: null,
+    recipe: null, imageUrl: null, saved: false, opened: null, prompto: null, withNeeds: true, later: [], collect: null,
+    // opened: the recipe sent to ComfyUI: "sending", "done", or "none" (no ComfyUI page is open to show it)
     links: {},  // version id -> {phase: reading | pick | linking | done | error, list, text}: Link to a character, kept across redraws
     pictures: {} };  // an image's address -> {phase: saving | done | error, text}: Save picture for the Gallery, kept across redraws
 
@@ -90,7 +91,7 @@
   // ---------------------------------------------------------------- an image or post: every model it used
   async function loadRecipe(url) {
     const p = s.page;
-    Object.assign(s, { recipe: null, error: null, saved: false, sentPrompto: false, imageUrl: url });
+    Object.assign(s, { recipe: null, error: null, saved: false, sentPrompto: false, opened: null, imageUrl: url });
     render();
     const r = await send({ type: "recipe", url });
     if (s.page !== p || s.imageUrl !== url) return; // the page changed, or another image was clicked meanwhile
@@ -200,6 +201,9 @@
     body.append(...items.map(recipeRow));
     body.append(h("div", { class: "acts" },
       missing.length ? h("button", { class: "dl", onclick: () => missing.forEach((it) => getItem(it)) }, `Get ${missing.length === 1 ? "the missing model" : `all ${missing.length} missing`}`) : null,
+      s.conn.ok && atLeast(s.conn.version, "1.29.0") ? h("button", { class: "dl ghost", "data-act": "open", disabled: ["sending", "done"].includes(s.opened),
+        title: "Opens this recipe in Model Librarian's Recipes tab, ready to fill your workflow. Nothing is queued.", onclick: () => openRecipe(rec) },
+        s.opened === "sending" ? "Opening…" : s.opened === "done" ? "✓ Opened in ComfyUI" : "Open in ComfyUI") : null,
       h("button", { class: "dl ghost", disabled: s.saved, onclick: async () => {
         const x = await send({ type: "saveRecipe", recipe: rec, thumb: r.thumb || null });
         if (x && x.error) s.error = x.error; else s.saved = true;
@@ -213,9 +217,22 @@
       } }, s.sentPrompto ? "✓ Sent to Prompto" : "Send to Prompto") : null,
       pictureButton(),
       s.page.kind === "post" ? h("button", { class: "dl ghost", onclick: () => loadRecipe(s.page.url) }, "Other images") : null));
+    if (s.opened === "none") body.append(h("div", { class: "warn", "data-said": "open" }, "ComfyUI is running, but no page of it is open to show the recipe. ",
+      h("a", { href: s.conn.base, target: "_blank", rel: "noopener noreferrer", style: "color:#7fb0ff" }, "Open ComfyUI ↗"), ", then press Open in ComfyUI again."));
     pictureSaid(body);
     if (s.error) body.append(h("div", { class: "err" }, s.error));
     if (!s.conn.ok) body.append(notThere(s.conn));
+  }
+
+  async function openRecipe(rec) {
+    const url = s.imageUrl;
+    s.opened = "sending";
+    s.error = null;
+    render();
+    const r = await send({ type: "openRecipe", url, recipe: rec });
+    if (s.imageUrl !== url) return;  // (another image meanwhile)
+    if (!r || r.error) { s.opened = null; s.error = (r && r.error) || "ComfyUI didn't take it"; } else s.opened = r.clients ? "done" : "none";
+    render();
   }
 
   // ComfyUI isn't running: Model Librarian reads the image when it is. Model Librarian Gallery can take it meanwhile:
@@ -554,7 +571,7 @@
     if (!p) return render();
     if (p.kind === "collection") return render();
     if (p.kind !== "model") { // read when the panel is opened (it asks Model Librarian, which asks CivitAI)
-      Object.assign(s, { recipe: null, error: null, saved: false, imageUrl: p.url });
+      Object.assign(s, { recipe: null, error: null, saved: false, opened: null, imageUrl: p.url });
       if (s.open) loadRecipe(p.url);
       return render();
     }

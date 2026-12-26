@@ -2,6 +2,8 @@
 
 What each version of the extension added, fixed and changed. The rest of the suite is on [the website's changelog](https://librarian.eternalpose.io/changelog.html).
 
+- **0.15** — Open in ComfyUI
+  - Opens a CivitAI image's recipe in ComfyUI, in Model Librarian's Recipes tab
 - **0.14** — Picture sites, one by one
   - Installing asks for access to fewer sites: turn on each picture site you want in the popup
   - Right-click and Save from this page work on the others too, except Pixiv

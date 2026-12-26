@@ -24,6 +24,12 @@ globalThis.MLShared = (() => {
     while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
     return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
   };
+  // is version a the same as b or newer ("1.29.0")? (as lib/comfy.js: newer)
+  const atLeast = (a, b) => {
+    const [x, y] = [a, b].map((v) => String(v || "0").split(".").map(Number));
+    for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+    return true;
+  };
   // While Model Librarian isn't there: why, what becomes of a download clicked now, and where Model Librarian comes from
   // when a ComfyUI answered without it, or with one that is too old (conn.need: lib/comfy.js, as the address is)
   const ML_PAGE = "https://github.com/EY4O/ComfyUI-Model-Librarian";
@@ -203,6 +209,6 @@ globalThis.MLShared = (() => {
     return `${t}_by_${String(artist).toLowerCase()}_d${Number(id).toString(36)}${ext}`;
   }
 
-  return { h, fmtSize, ML_PAGE, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
+  return { h, fmtSize, ML_PAGE, atLeast, notThere, STALE_MSG, send, keyOf, planKey, urlKey, nameTaken, COLLECT_MOST, collectLeft, fileState, civitaiPage, FOLDERS, MODEL_EXT, guessFolder, hfPage, hfTreeUrl, hfFileUrl,
     hfModelFiles, hfNext, SITES, siteOf, booruName, tweetName, deviationName };
 })();

@@ -24,7 +24,7 @@ A free extension for Chrome and Edge. It adds a download panel to model pages on
 - ★ **Pick the right file** — marks the best one for your graphics card, and says why the others are slower or won't load.
 - 🧩 **Get everything it needs** — adds the text encoder and VAE when a model needs them.
 - ✅ **See what you have** — badges on CivitAI's model cards show what's in your library, and what has a newer version.
-- 🖼️ **Get an image's models** — on a CivitAI image, download every model it used, or save it as a recipe.
+- 🖼️ **Get an image's models** — on a CivitAI image, download every model it used, save it as a recipe, or open it in ComfyUI.
 - ⏳ **Click now, download later** — if ComfyUI is closed, downloads wait and start when it's back.
 - 🎨 **Save pictures and videos** — right-click one to keep it for the Gallery, with its artist, source and tags on Pixiv, X, Danbooru and other sites it knows. Turn a site on in the popup to get a **Save** button there too (Pixiv needs it on).
 - 👤 **Collect characters** — save a character's look from Danbooru and similar sites, ready to use in ComfyUI.

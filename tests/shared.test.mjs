@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import "../content/shared.js";
 import * as Q from "../lib/queue.js";
 import { fmtSize } from "../lib/civitai.js";
-import { ML_PAGE } from "../lib/comfy.js";
+import { ML_PAGE, newer } from "../lib/comfy.js";
 import { collectItems } from "../lib/asks.js";
 import { SITES, scriptsOf } from "../lib/sites.js";
 
@@ -50,6 +50,11 @@ test("two files with one name for one folder: only one can be on its way", () =>
   // a diffusers repository's folders are a pipeline's parts
   for (const [path, folder] of [["text_encoder/model.safetensors", "text_encoders"], ["text_encoder_3/model-00001-of-00002.safetensors", "text_encoders"], ["transformer/diffusion_pytorch_model.safetensors", "diffusion_models"],
     ["image_encoder/model.safetensors", "clip_vision"], ["vae/diffusion_pytorch_model.safetensors", "vae"], ["unet/diffusion_pytorch_model.safetensors", "diffusion_models"]]) assert.equal(S.guessFolder(path), folder, path);
+});
+
+test("a version is compared as the service worker does", () => {
+  for (const [a, b] of [["1.29.0", "1.29.0"], ["1.30.10", "1.29.0"], ["1.9.0", "1.29.0"], ["2.0", "1.29.0"], ["1.28.9", "1.29.0"]]) assert.equal(S.atLeast(a, b), newer(a, b), `${a} ${b}`);
+  assert.equal(S.atLeast(undefined, "1.29.0"), false);
 });
 
 test("what of a collection is still to ask for", () => {

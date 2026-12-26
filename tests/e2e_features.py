@@ -9,6 +9,7 @@ CivitAI pages and a recording sample Model Librarian; never real sites or your l
   - a collection of more than 200: the button says how many it takes, and then offers the rest
   - two files of a HuggingFace repository with one name for one folder: the second isn't offered, nor taken for the first
   - the popup's buttons: a list that changes between the press and the release doesn't lose the click
+  - a CivitAI image's recipe opened in ComfyUI; with no page of ComfyUI open, that is said, with a link to open one
   - a page's script asks only for what its own panel does: CivitAI's can't save pictures or change the settings,
     HuggingFace's can't start a collection, and only a HuggingFace file can be queued by its address
   - the open panel (CivitAI's and HuggingFace's) stays where you scrolled it when a download's progress draws it again
@@ -61,6 +62,8 @@ async def ml(request: web.Request):
     CALLS.append((request.method, p, dict(request.query), body))
     if p == "/sm-fetcher/ext/hello" and HELLO["status"] != 200:
         return web.Response(status=HELLO["status"], text="Not Found")
+    if p == "/sm-fetcher/gallery/open":
+        return web.json_response({"clients": HELLO.get("pages", 0), "token": "t"})
     if p == "/sm-fetcher/ext/hello":
         return web.json_response({"app": "model-librarian", "version": HELLO["version"], "models_root": "D:\\ComfyUI\\models", "free_bytes": 412 * M.GB,
                                   "civitai_key": True, "active_downloads": 0, "system": M.SYSTEM})
@@ -563,6 +566,30 @@ async def run(check):
                 break
             await asyncio.sleep(0.1)
         check(same and now == n - 1 and gone[2].startswith("Remove "), f"popup: a list that changes while a button is pressed doesn't lose the click ({n} -> {now}; {gone[2]!r})")
+        # ---- a CivitAI image's recipe, opened in ComfyUI. Not offered by a Model Librarian too old to take it
+        ws, c = await M.tab("https://civitai.com/images/5001")
+        x = Own(c)
+        act = f"{R}.querySelector('button[data-act=open]')"
+        await open_panel(x, f"/Save as recipe/.test({R}.querySelector('.body').textContent)")
+        old = await x.js(f"!!{act}")
+        HELLO.update(version="1.29.0")
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        await x.wait(act, 10)
+        await x.press(act)
+        await x.wait(f"{R}.querySelector('[data-said=open]')", 10)
+        said, link = await x.js(f"{R}.querySelector('[data-said=open]').textContent"), await x.js(f"{R}.querySelector('[data-said=open] a').href")
+        HELLO.update(pages=1)
+        await x.press(act)
+        await x.wait(f"{act}.disabled && {act}.textContent === '✓ Opened in ComfyUI'", 10)
+        sent = called("POST", "/sm-fetcher/gallery/open")
+        check(not old and "no page of it is open" in said and link.rstrip("/") == M.ML and not await x.js(f"!!{R}.querySelector('[data-said=open]')") and len(sent) == 2
+              and sorted(sent[0][3]) == ["from", "name", "recipe"] and sent[0][3]["name"] == "CivitAI image 5001" and sent[0][3]["from"] == "civitai" and sent[0][3]["recipe"].get("schema") == "recipe/1",
+              f"Open in ComfyUI: the image's recipe is sent to it; with none of its pages open that is said, with a link ({said[:60]!r}, {[s[3].get('name') for s in sent]})")
+        no = await x.js("chrome.runtime.sendMessage({ type: 'openRecipe', url: 'https://example.com/images/1', recipe: {} }).then((r) => r.error)")
+        check("Only a CivitAI image" in no, f"  and only a CivitAI image's ({no!r})")
+        HELLO.update(version="1.21.0")
+        await pop.js("chrome.runtime.sendMessage({ type: 'pump' })")
+        await ws.close()
         # ---- the right-click menu is registered
         menu = await swc.js("new Promise((r) => chrome.contextMenus.update('ml-download', {}, () => r(!chrome.runtime.lastError)))")
         check(menu, "right-click: the Download with Model Librarian menu is there")
